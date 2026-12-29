@@ -1,12 +1,13 @@
 import * as THREE from 'three';
-import type { GraphicsQuality } from './graphics';
+import type { ResolvedGraphicsQuality } from './graphics';
 
 export interface CinematicLightRig {
   sunKeyLight: THREE.DirectionalLight;
   fillHemi: THREE.HemisphereLight;
   rimLight: THREE.DirectionalLight;
   engineAccentLight: THREE.PointLight;
-  applyQuality: (quality: GraphicsQuality, isSoftwareGl: boolean) => void;
+  hasEngineLight: boolean;
+  applyQuality: (quality: ResolvedGraphicsQuality, isSoftwareGl: boolean) => void;
 }
 
 /**
@@ -134,7 +135,7 @@ export function createSpaceEnvironmentMap(renderer: THREE.WebGLRenderer): THREE.
  */
 export function createCinematicLightRig(
   scene: THREE.Scene,
-  initialQuality: GraphicsQuality,
+  initialQuality: ResolvedGraphicsQuality,
   isSoftwareGl: boolean
 ): CinematicLightRig {
   const fillHemi = new THREE.HemisphereLight(0x88b4e8, 0x16202e, 0.56);
@@ -160,24 +161,31 @@ export function createCinematicLightRig(
 
   const engineAccentLight = new THREE.PointLight(0x7cc4ff, 1.9, 16, 2);
   engineAccentLight.position.set(0, -1.0, 2.2);
-  scene.add(engineAccentLight);
+  engineAccentLight.visible = true;
 
-  const applyQuality = (quality: GraphicsQuality, softwareGl: boolean) => {
-    const highGpu = quality === 'high' && !softwareGl;
-    sunKeyLight.castShadow = highGpu;
-    engineAccentLight.visible = highGpu;
-    engineAccentLight.intensity = highGpu ? 1.9 : 0;
-  };
-
-  applyQuality(initialQuality, isSoftwareGl);
-
-  return {
+  const rig: CinematicLightRig = {
     sunKeyLight,
     fillHemi,
     rimLight,
     engineAccentLight,
-    applyQuality,
+    hasEngineLight: false,
+    applyQuality: (quality: ResolvedGraphicsQuality, softwareGl: boolean) => {
+      const highGpu = quality === 'high' && !softwareGl;
+      const wantsEngineLight = quality !== 'low' && !softwareGl;
+      sunKeyLight.castShadow = highGpu;
+      if (wantsEngineLight && !engineAccentLight.parent) {
+        engineAccentLight.intensity = 1.9;
+        scene.add(engineAccentLight);
+      } else if (!wantsEngineLight && engineAccentLight.parent) {
+        scene.remove(engineAccentLight);
+      }
+      rig.hasEngineLight = wantsEngineLight;
+    },
   };
+
+  rig.applyQuality(initialQuality, isSoftwareGl);
+
+  return rig;
 }
 
 /**

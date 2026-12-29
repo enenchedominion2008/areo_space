@@ -1,15 +1,17 @@
 import * as THREE from 'three';
-import type { GraphicsQuality } from './graphics';
+import { mergeNormalizedGeometries } from './geometryMerge';
+import type { ResolvedGraphicsQuality } from './graphics';
 import type { ArenaThemeId } from './types';
 
-interface CargoDrone {
-  group: THREE.Group;
+interface CargoDroneState {
   x: number;
   y: number;
   z: number;
   speed: number;
   bobPhase: number;
-  navBeacon: THREE.MeshBasicMaterial;
+  scale: number;
+  movingToward: boolean;
+  navHex: number;
 }
 
 interface SteamWisp {
@@ -28,13 +30,14 @@ interface SteamWisp {
   side: number;
 }
 
-interface TrafficRunner {
-  mesh: THREE.Mesh;
+interface TrafficRunnerState {
   x: number;
   y: number;
   z: number;
   speed: number;
   dir: number;
+  scaleZ: number;
+  hex: number;
 }
 
 interface ElectricSpark {
@@ -49,25 +52,44 @@ interface ElectricSpark {
   maxLife: number;
 }
 
-interface TurbineEntry {
-  mesh: THREE.Object3D;
-  baseZ: number;
+interface WallTurbineState {
+  side: number;
+  y: number;
+  z: number;
+  angle: number;
   speed: number;
-  axis: 'x' | 'z';
 }
 
-interface ScrollingProp {
-  obj: THREE.Object3D;
+interface FarTowerState {
+  x: number;
+  h: number;
+  w: number;
+  d: number;
   z: number;
+  span: number;
+  wrapLimit: number;
+  phase: number;
+  freq: number;
+}
+
+interface BillboardState {
+  texIdx: number;
+  instIdx: number;
+  x: number;
+  y: number;
+  z: number;
+  rotY: number;
   span: number;
   wrapLimit: number;
 }
 
-interface BeaconEntry {
-  mat: THREE.MeshBasicMaterial;
+interface BeaconState {
+  x: number;
+  y: number;
+  z: number;
   phase: number;
   freq: number;
-  maxOpacity: number;
+  hex: number;
 }
 
 const _m4 = new THREE.Matrix4();
@@ -114,7 +136,6 @@ function createBillboardTexture(variant: number): THREE.CanvasTexture {
   ctx.fillStyle = p.bg;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle diagonal tech stripes
   ctx.fillStyle = p.accent;
   ctx.globalAlpha = 0.08;
   for (let x = -h; x < w + h; x += 22) {
@@ -128,12 +149,10 @@ function createBillboardTexture(variant: number): THREE.CanvasTexture {
   }
   ctx.globalAlpha = 1;
 
-  // Border frame
   ctx.strokeStyle = p.accent;
   ctx.lineWidth = 4;
   ctx.strokeRect(6, 6, w - 12, h - 12);
 
-  // Left geometric emblem
   ctx.strokeStyle = p.sub;
   ctx.lineWidth = 4;
   ctx.beginPath();
@@ -158,7 +177,6 @@ function createBillboardTexture(variant: number): THREE.CanvasTexture {
   ctx.font = 'bold 14px monospace';
   ctx.fillText(p.code, 92, 98);
 
-  // Subtle CRT scanlines
   ctx.fillStyle = 'rgba(0,0,0,0.28)';
   for (let y = 0; y < h; y += 4) {
     ctx.fillRect(0, y, w, 1);
@@ -171,59 +189,80 @@ function createBillboardTexture(variant: number): THREE.CanvasTexture {
 }
 
 /**
- * Modular living environment details for individual arenas.
- * Currently upgraded: Emerald Trench, Neon Megacity, Cobalt Tunnel.
- * All foreground/weather elements keep the central flight lane (|x| < 12) clear.
+ * Instanced living environment details for Emerald Trench, Neon Megacity, and Cobalt Tunnel.
+ * Background clutter (far towers, billboards, flying traffic, wall turbines, cargo drones)
+ * is strictly High-only so Low and Medium shed both draw calls and visual noise while keeping
+ * enemies crisp and readable.
  */
 export class LivingEnvironmentSet {
   public readonly group = new THREE.Group();
-  private quality: GraphicsQuality = 'high';
+  private scene: THREE.Scene;
+  private quality: ResolvedGraphicsQuality = 'medium';
   private elapsed = 0;
 
   private arenaGroups: Partial<Record<ArenaThemeId, THREE.Group>> = {};
   private arenaAlphas: Partial<Record<ArenaThemeId, number>> = {};
 
-  // Textures to dispose cleanly
   private textures: THREE.Texture[] = [];
   private geometries: THREE.BufferGeometry[] = [];
   private materials: THREE.Material[] = [];
 
-  // Emerald Trench state (steam vents, cargo drones, beacons)
-  private emeraldDrones: CargoDrone[] = [];
+  // 1. Emerald Trench (merged+instanced drones, steam wisps, beacons)
+  private emeraldDroneStates: CargoDroneState[] = [];
+  private emeraldDroneHullIM!: THREE.InstancedMesh;
+  private emeraldDronePodIM!: THREE.InstancedMesh;
+  private emeraldDroneTrimIM!: THREE.InstancedMesh;
+  private emeraldDroneThrustIM!: THREE.InstancedMesh;
+  private emeraldDroneNavIM!: THREE.InstancedMesh;
   private emeraldSteam: SteamWisp[] = [];
   private emeraldSteamMesh!: THREE.InstancedMesh;
   private emeraldSteamMat!: THREE.MeshBasicMaterial;
-  private emeraldBeacons: BeaconEntry[] = [];
+  private emeraldBeaconStates: BeaconState[] = [];
+  private emeraldBeaconIM!: THREE.InstancedMesh;
+  private emeraldBeaconMat!: THREE.MeshBasicMaterial;
 
-  // Neon Megacity state (dense far towers, billboards, flying traffic, light rain)
-  private cityTraffic: TrafficRunner[] = [];
-  private cityBillboards: ScrollingProp[] = [];
-  private cityFarTowers: ScrollingProp[] = [];
-  private cityBeacons: BeaconEntry[] = [];
+  // 2. Neon Megacity (instanced far towers, billboards, traffic streaks, light rain)
+  private cityFarTowerStates: FarTowerState[] = [];
+  private cityFarTowerIM!: THREE.InstancedMesh;
+  private cityFarBeaconIM!: THREE.InstancedMesh;
+  private cityBillboardStates: BillboardState[] = [];
+  private cityBillboardFrameIM!: THREE.InstancedMesh;
+  private cityBillboardScreenIMs: THREE.InstancedMesh[] = [];
+  private cityTrafficStates: TrafficRunnerState[] = [];
+  private cityTrafficIM!: THREE.InstancedMesh;
+  private cityTrafficMat!: THREE.MeshBasicMaterial;
   private rainLines!: THREE.LineSegments;
   private rainPositions!: Float32Array;
   private rainMat!: THREE.LineBasicMaterial;
   private readonly maxRain = 240;
 
-  // Cobalt Tunnel state (rotating turbines & reactor rings, electric sparks, coolant mist, beacons)
-  private cobaltTurbines: TurbineEntry[] = [];
+  // 3. Cobalt Tunnel (merged+instanced wall turbines, reactor rings, sparks, mist, beacons)
+  private cobaltTurbineStates: WallTurbineState[] = [];
+  private cobaltTurbineSteelIM!: THREE.InstancedMesh;
+  private cobaltTurbineDarkIM!: THREE.InstancedMesh;
+  private cobaltTurbineGlowIM!: THREE.InstancedMesh;
+  private cobaltReactorGroups: THREE.Group[] = [];
+  private cobaltReactorSpeeds: number[] = [];
   private cobaltSparks: ElectricSpark[] = [];
   private cobaltSparkMesh!: THREE.InstancedMesh;
   private cobaltSparkMat!: THREE.MeshBasicMaterial;
   private cobaltSparkTimer = 0;
   private cobaltSparkFlash!: THREE.PointLight;
   private cobaltSparkFlashVal = 0;
-  private cobaltBeacons: BeaconEntry[] = [];
+  private cobaltBeaconStates: BeaconState[] = [];
+  private cobaltBeaconIM!: THREE.InstancedMesh;
+  private cobaltBeaconMat!: THREE.MeshBasicMaterial;
   private cobaltMist: SteamWisp[] = [];
   private cobaltMistMesh!: THREE.InstancedMesh;
   private cobaltMistMat!: THREE.MeshBasicMaterial;
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, initialQuality: ResolvedGraphicsQuality = 'medium') {
+    this.scene = scene;
+    this.quality = initialQuality;
     this.buildEmeraldTrench();
     this.buildNeonMegacity();
     this.buildCobaltTunnel();
 
-    // Start hidden except Emerald Trench
     (Object.keys(this.arenaGroups) as ArenaThemeId[]).forEach((id) => {
       const g = this.arenaGroups[id]!;
       const isInit = id === 'emerald_trench';
@@ -232,19 +271,62 @@ export class LivingEnvironmentSet {
       this.group.add(g);
     });
     scene.add(this.group);
+    this.setQuality(initialQuality);
   }
 
-  public setQuality(q: GraphicsQuality): void {
+  public setQuality(q: ResolvedGraphicsQuality): void {
     this.quality = q;
-    if (q !== 'high' && this.cobaltSparkFlash) {
+    const isHigh = q === 'high';
+    const isLow = q === 'low';
+
+    // Emerald Trench: cargo drones High-only; steam & beacons Med+High
+    if (this.emeraldDroneHullIM) {
+      for (const im of [
+        this.emeraldDroneHullIM,
+        this.emeraldDronePodIM,
+        this.emeraldDroneTrimIM,
+        this.emeraldDroneThrustIM,
+        this.emeraldDroneNavIM,
+      ]) {
+        im.visible = isHigh;
+      }
+      this.emeraldSteamMesh.visible = !isLow;
+      this.emeraldBeaconIM.visible = !isLow;
+    }
+
+    // Neon Megacity: far towers, billboards & flying traffic High-only; rain Med+High
+    if (this.cityFarTowerIM) {
+      this.cityFarTowerIM.visible = isHigh;
+      this.cityFarBeaconIM.visible = isHigh;
+      this.cityBillboardFrameIM.visible = isHigh;
+      for (const im of this.cityBillboardScreenIMs) im.visible = isHigh;
+      this.cityTrafficIM.visible = isHigh;
+      this.rainLines.visible = !isLow;
+    }
+
+    // Cobalt Tunnel: wall turbines High-only; reactor rings, sparks, mist & beacons Med+High
+    if (this.cobaltTurbineSteelIM) {
+      this.cobaltTurbineSteelIM.visible = isHigh;
+      this.cobaltTurbineDarkIM.visible = isHigh;
+      this.cobaltTurbineGlowIM.visible = isHigh;
+      for (const rg of this.cobaltReactorGroups) rg.visible = !isLow;
+      this.cobaltSparkMesh.visible = !isLow;
+      this.cobaltMistMesh.visible = !isLow;
+      this.cobaltBeaconIM.visible = !isLow;
+    }
+
+    // Fixed active light count: cobaltSparkFlash attached ONLY on High
+    if (!this.cobaltSparkFlash) return;
+    if (isHigh) {
+      if (!this.cobaltSparkFlash.parent) this.scene.add(this.cobaltSparkFlash);
+    } else {
+      this.cobaltSparkFlashVal = 0;
       this.cobaltSparkFlash.intensity = 0;
-      this.cobaltSparkFlash.visible = false;
-    } else if (this.cobaltSparkFlash) {
-      this.cobaltSparkFlash.visible = true;
+      if (this.cobaltSparkFlash.parent) this.scene.remove(this.cobaltSparkFlash);
     }
   }
 
-  // ─── 1. EMERALD TRENCH: Steam Vents + Cargo Drones + Blinking Beacons ───────
+  // ─── 1. EMERALD TRENCH: 5 Drone IMs + 1 Steam IM + 1 Beacon IM = 7 draw calls ─
   private buildEmeraldTrench(): void {
     const g = new THREE.Group();
     this.arenaGroups.emerald_trench = g;
@@ -266,78 +348,75 @@ export class LivingEnvironmentSet {
       metalness: 0.82,
       roughness: 0.4,
     });
-    this.materials.push(hullMat, podMat, trimMat);
+    const thrustMat = new THREE.MeshBasicMaterial({
+      color: 0xff9238,
+      transparent: true,
+      opacity: 0.88,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const navMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.9,
+    });
+    this.materials.push(hullMat, podMat, trimMat, thrustMat, navMat);
 
-    // 6 articulated industrial cargo drones flying along outer flanking lanes
-    const droneBodyGeo = new THREE.BoxGeometry(1.3, 0.72, 2.8);
-    const podGeo = new THREE.BoxGeometry(0.85, 0.58, 1.3);
-    const wingGeo = new THREE.BoxGeometry(0.9, 0.14, 1.4);
-    const thrusterGeo = new THREE.SphereGeometry(0.24, 8, 8);
-    const beaconGeo = new THREE.SphereGeometry(0.14, 6, 6);
-    this.geometries.push(droneBodyGeo, podGeo, wingGeo, thrusterGeo, beaconGeo);
+    // Merged drone parts by material -> 5 InstancedMeshes for all 6 drones (down from 42 draw calls!)
+    const hullGeo = mergeNormalizedGeometries([{ geometry: new THREE.BoxGeometry(1.3, 0.72, 2.8) }]);
+    const podGeo = mergeNormalizedGeometries([
+      { geometry: new THREE.BoxGeometry(0.85, 0.58, 1.3), matrix: new THREE.Matrix4().makeTranslation(0, -0.58, 0.6) },
+    ]);
+    const trimGeo = mergeNormalizedGeometries([
+      { geometry: new THREE.BoxGeometry(0.85, 0.58, 1.3), matrix: new THREE.Matrix4().makeTranslation(0, -0.58, -0.8) },
+      { geometry: new THREE.BoxGeometry(0.9, 0.14, 1.4), matrix: new THREE.Matrix4().makeTranslation(-0.95, 0.12, -0.2) },
+      { geometry: new THREE.BoxGeometry(0.9, 0.14, 1.4), matrix: new THREE.Matrix4().makeTranslation(0.95, 0.12, -0.2) },
+    ]);
+    const thrustGeo = mergeNormalizedGeometries([
+      { geometry: new THREE.SphereGeometry(0.24, 8, 8), matrix: new THREE.Matrix4().makeTranslation(0, 0, -1.55) },
+    ]);
+    const navGeo = mergeNormalizedGeometries([
+      { geometry: new THREE.SphereGeometry(0.14, 6, 6), matrix: new THREE.Matrix4().makeTranslation(0, 0.56, 0.5) },
+    ]);
+    this.geometries.push(hullGeo, podGeo, trimGeo, thrustGeo, navGeo);
 
-    for (let i = 0; i < 6; i++) {
-      const side = i % 2 === 0 ? -1 : 1;
-      const drone = new THREE.Group();
-      const body = new THREE.Mesh(droneBodyGeo, hullMat);
-      drone.add(body);
-
-      const podF = new THREE.Mesh(podGeo, podMat);
-      podF.position.set(0, -0.58, 0.6);
-      drone.add(podF);
-      const podB = new THREE.Mesh(podGeo, trimMat);
-      podB.position.set(0, -0.58, -0.8);
-      drone.add(podB);
-
-      for (const s of [-1, 1]) {
-        const w = new THREE.Mesh(wingGeo, trimMat);
-        w.position.set(s * 0.95, 0.12, -0.2);
-        drone.add(w);
-      }
-
-      const movingToward = i % 3 !== 0;
-      const thrustMat = new THREE.MeshBasicMaterial({
-        color: 0xff9238,
-        transparent: true,
-        opacity: 0.88,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      this.materials.push(thrustMat);
-      const thrust = new THREE.Mesh(thrusterGeo, thrustMat);
-      thrust.position.set(0, 0, movingToward ? -1.55 : 1.55);
-      drone.add(thrust);
-
-      const navMat = new THREE.MeshBasicMaterial({
-        color: side > 0 ? 0x34d399 : 0xfbbf24,
-        transparent: true,
-        opacity: 0.9,
-      });
-      this.materials.push(navMat);
-      const nav = new THREE.Mesh(beaconGeo, navMat);
-      nav.position.set(0, 0.56, 0.5);
-      drone.add(nav);
-
-      const scale = 0.85 + (i % 3) * 0.22;
-      drone.scale.setScalar(scale);
-      const x = side * (14.6 + (i % 3) * 3.1);
-      const y = 1.6 + (i % 3) * 3.2;
-      const z = -15 - i * 24;
-      drone.position.set(x, y, z);
-      g.add(drone);
-
-      this.emeraldDrones.push({
-        group: drone,
-        x,
-        y,
-        z,
-        speed: movingToward ? 18 + (i % 3) * 6 : -(14 + (i % 2) * 5),
-        bobPhase: i * 1.37,
-        navBeacon: navMat,
-      });
+    const droneCount = 6;
+    this.emeraldDroneHullIM = new THREE.InstancedMesh(hullGeo, hullMat, droneCount);
+    this.emeraldDronePodIM = new THREE.InstancedMesh(podGeo, podMat, droneCount);
+    this.emeraldDroneTrimIM = new THREE.InstancedMesh(trimGeo, trimMat, droneCount);
+    this.emeraldDroneThrustIM = new THREE.InstancedMesh(thrustGeo, thrustMat, droneCount);
+    this.emeraldDroneNavIM = new THREE.InstancedMesh(navGeo, navMat, droneCount);
+    for (const im of [
+      this.emeraldDroneHullIM,
+      this.emeraldDronePodIM,
+      this.emeraldDroneTrimIM,
+      this.emeraldDroneThrustIM,
+      this.emeraldDroneNavIM,
+    ]) {
+      im.frustumCulled = false;
+      g.add(im);
     }
 
-    // Billowing steam wisps venting from industrial trench wall grates on both flanks
+    for (let i = 0; i < droneCount; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const movingToward = i % 3 !== 0;
+      const navHex = side > 0 ? 0x34d399 : 0xfbbf24;
+      _col.setHex(navHex);
+      this.emeraldDroneNavIM.setColorAt(i, _col);
+      this.emeraldDroneStates.push({
+        x: side * (14.6 + (i % 3) * 3.1),
+        y: 1.6 + (i % 3) * 3.2,
+        z: -15 - i * 24,
+        speed: movingToward ? 18 + (i % 3) * 6 : -(14 + (i % 2) * 5),
+        bobPhase: i * 1.37,
+        scale: 0.85 + (i % 3) * 0.22,
+        movingToward,
+        navHex,
+      });
+    }
+    if (this.emeraldDroneNavIM.instanceColor) this.emeraldDroneNavIM.instanceColor.needsUpdate = true;
+
+    // Billowing steam wisps (1 InstancedMesh)
     const steamTex = createSoftVaporTexture('rgba(205,232,226,0.72)');
     const steamGeo = new THREE.PlaneGeometry(1, 1);
     this.emeraldSteamMat = new THREE.MeshBasicMaterial({
@@ -382,33 +461,42 @@ export class LivingEnvironmentSet {
       });
     }
 
-    // Subtle blinking amber & emerald safety beacons along outer trench rim
+    // 12 blinking trench safety beacons in 1 InstancedMesh (down from 12 draw calls!)
     const strobeGeo = new THREE.SphereGeometry(0.26, 8, 8);
+    this.emeraldBeaconMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
     this.geometries.push(strobeGeo);
+    this.materials.push(this.emeraldBeaconMat);
+    this.emeraldBeaconIM = new THREE.InstancedMesh(strobeGeo, this.emeraldBeaconMat, 12);
+    this.emeraldBeaconIM.frustumCulled = false;
     for (let i = 0; i < 12; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const isAmber = i % 3 === 0;
-      const mat = new THREE.MeshBasicMaterial({
-        color: isAmber ? 0xfbbf24 : 0x34d399,
-        transparent: true,
-        opacity: 0.9,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
+      const hex = i % 3 === 0 ? 0xfbbf24 : 0x34d399;
+      this.emeraldBeaconStates.push({
+        x: side * 16.05,
+        y: 0.25 + (i % 2) * 3.2,
+        z: 20 - Math.floor(i / 2) * 26,
+        phase: i * 0.85,
+        freq: 2.2 + (i % 3) * 0.7,
+        hex,
       });
-      this.materials.push(mat);
-      const mesh = new THREE.Mesh(strobeGeo, mat);
-      mesh.position.set(side * 16.05, 0.25 + (i % 2) * 3.2, 20 - Math.floor(i / 2) * 26);
-      g.add(mesh);
-      this.emeraldBeacons.push({ mat, phase: i * 0.85, freq: 2.2 + (i % 3) * 0.7, maxOpacity: 0.92 });
+      _col.setHex(hex);
+      this.emeraldBeaconIM.setColorAt(i, _col);
     }
+    if (this.emeraldBeaconIM.instanceColor) this.emeraldBeaconIM.instanceColor.needsUpdate = true;
+    g.add(this.emeraldBeaconIM);
   }
 
-  // ─── 2. NEON MEGACITY: Dense Towers + Billboards + Flying Traffic + Rain ───
+  // ─── 2. NEON MEGACITY: 2 Tower IMs + 5 Billboard IMs + 1 Traffic IM + 1 Rain = 9 ─
   private buildNeonMegacity(): void {
     const g = new THREE.Group();
     this.arenaGroups.neon_megacity = g;
 
-    // Dense secondary far skyline towers outside the main city lane
     const farTowerMat = new THREE.MeshStandardMaterial({
       color: 0x110a24,
       emissive: 0x1e0b3a,
@@ -418,120 +506,140 @@ export class LivingEnvironmentSet {
       transparent: true,
       opacity: 0.96,
     });
+    const avMat = new THREE.MeshBasicMaterial({
+      color: 0xff2e54,
+      transparent: true,
+      opacity: 0.92,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
     const farTowerGeo = new THREE.BoxGeometry(1, 1, 1);
     const avBeaconGeo = new THREE.SphereGeometry(0.32, 6, 6);
     this.geometries.push(farTowerGeo, avBeaconGeo);
-    this.materials.push(farTowerMat);
+    this.materials.push(farTowerMat, avMat);
+
+    const towerCount = 16;
+    this.cityFarTowerIM = new THREE.InstancedMesh(farTowerGeo, farTowerMat, towerCount);
+    this.cityFarBeaconIM = new THREE.InstancedMesh(avBeaconGeo, avMat, towerCount);
+    this.cityFarTowerIM.frustumCulled = false;
+    this.cityFarBeaconIM.frustumCulled = false;
+    g.add(this.cityFarTowerIM, this.cityFarBeaconIM);
 
     const span = 240;
     const wrapLimit = 72;
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < towerCount; i++) {
       const side = i % 2 === 0 ? -1 : 1;
       const w = 7 + (i % 3) * 2.8;
       const d = 8 + (i % 4) * 2.2;
       const h = 24 + ((i * 11) % 28);
-      const holder = new THREE.Group();
-      const mesh = new THREE.Mesh(farTowerGeo, farTowerMat);
-      mesh.scale.set(w, h, d);
-      mesh.position.set(0, -8 + h * 0.5, 0);
-      holder.add(mesh);
-
-      // Blinking red aviation obstruction light on tower roof
-      const avMat = new THREE.MeshBasicMaterial({
-        color: 0xff2e54,
-        transparent: true,
-        opacity: 0.9,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
+      const z = wrapLimit - (i / towerCount) * span;
+      this.cityFarTowerStates.push({
+        x: side * (29 + (i % 3) * 7.5),
+        h,
+        w,
+        d,
+        z,
+        span,
+        wrapLimit,
+        phase: i * 1.1,
+        freq: 1.8 + (i % 2) * 0.6,
       });
-      this.materials.push(avMat);
-      const av = new THREE.Mesh(avBeaconGeo, avMat);
-      av.position.set(0, -8 + h + 0.9, 0);
-      holder.add(av);
-      this.cityBeacons.push({ mat: avMat, phase: i * 1.1, freq: 1.8 + (i % 2) * 0.6, maxOpacity: 0.95 });
-
-      const z = wrapLimit - (i / 16) * span;
-      holder.position.set(side * (29 + (i % 3) * 7.5), 0, z);
-      g.add(holder);
-      this.cityFarTowers.push({ obj: holder, z, span, wrapLimit });
     }
 
-    // Glowing holographic billboards mounted high along both flanking skylines
-    const bbGeo = new THREE.PlaneGeometry(7.6, 3.8);
+    // Billboards: 1 frame IM + 4 texture-variant double-sided screen IMs (5 draw calls instead of 24!)
+    const screenGeo = mergeNormalizedGeometries([
+      { geometry: new THREE.PlaneGeometry(7.6, 3.8), matrix: new THREE.Matrix4().makeTranslation(0, 0, 0.22) },
+      {
+        geometry: new THREE.PlaneGeometry(7.6, 3.8),
+        matrix: new THREE.Matrix4().compose(
+          new THREE.Vector3(0, 0, -0.22),
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI, 0)),
+          new THREE.Vector3(1, 1, 1)
+        ),
+      },
+    ]);
     const frameGeo = new THREE.BoxGeometry(7.9, 4.1, 0.35);
     const frameMat = new THREE.MeshStandardMaterial({
       color: 0x161b26,
       metalness: 0.85,
       roughness: 0.38,
     });
-    this.geometries.push(bbGeo, frameGeo);
+    this.geometries.push(screenGeo, frameGeo);
     this.materials.push(frameMat);
 
-    const bbTextures = [0, 1, 2, 3].map((v) => createBillboardTexture(v));
-    bbTextures.forEach((t) => this.textures.push(t));
+    const bbCount = 8;
+    this.cityBillboardFrameIM = new THREE.InstancedMesh(frameGeo, frameMat, bbCount);
+    this.cityBillboardFrameIM.frustumCulled = false;
+    g.add(this.cityBillboardFrameIM);
 
-    for (let i = 0; i < 8; i++) {
-      const side = i % 2 === 0 ? -1 : 1;
-      const bbGroup = new THREE.Group();
-      const bbMat = new THREE.MeshBasicMaterial({
-        map: bbTextures[i % bbTextures.length],
+    for (let v = 0; v < 4; v++) {
+      const tex = createBillboardTexture(v);
+      const mat = new THREE.MeshBasicMaterial({
+        map: tex,
         transparent: true,
         opacity: 0.9,
         side: THREE.DoubleSide,
       });
-      this.materials.push(bbMat);
-
-      const frame = new THREE.Mesh(frameGeo, frameMat);
-      bbGroup.add(frame);
-      const screen = new THREE.Mesh(bbGeo, bbMat);
-      screen.position.z = 0.22;
-      bbGroup.add(screen);
-      const screenBack = new THREE.Mesh(bbGeo, bbMat);
-      screenBack.position.z = -0.22;
-      screenBack.rotation.y = Math.PI;
-      bbGroup.add(screenBack);
-
-      // Angle billboards slightly inward toward the player skyway
-      bbGroup.rotation.y = -side * 0.52;
-      const z = wrapLimit - (i / 8) * span;
-      bbGroup.position.set(side * (18.8 + (i % 2) * 2.2), 6.2 + (i % 3) * 3.4, z);
-      g.add(bbGroup);
-      this.cityBillboards.push({ obj: bbGroup, z, span, wrapLimit });
+      this.textures.push(tex);
+      this.materials.push(mat);
+      const im = new THREE.InstancedMesh(screenGeo, mat, 2);
+      im.frustumCulled = false;
+      g.add(im);
+      this.cityBillboardScreenIMs.push(im);
     }
 
-    // Sleek flying speeder traffic streaks gliding along flanking elevated lanes
-    const streakGeo = new THREE.BoxGeometry(0.24, 0.16, 4.2);
-    this.geometries.push(streakGeo);
-    for (let i = 0; i < 34; i++) {
+    for (let i = 0; i < bbCount; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const dir = i % 3 === 0 ? -1 : 1; // 1 = oncoming headlights, -1 = outgoing taillights
-      const hex = dir > 0 ? (i % 4 === 0 ? 0x22d3ee : 0xe0f2fe) : i % 4 === 1 ? 0xff2e93 : 0xff3b54;
-      const mat = new THREE.MeshBasicMaterial({
-        color: hex,
-        transparent: true,
-        opacity: 0.85,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
+      const texIdx = i % 4;
+      const instIdx = Math.floor(i / 4);
+      this.cityBillboardStates.push({
+        texIdx,
+        instIdx,
+        x: side * (18.8 + (i % 2) * 2.2),
+        y: 6.2 + (i % 3) * 3.4,
+        z: wrapLimit - (i / bbCount) * span,
+        rotY: -side * 0.52,
+        span,
+        wrapLimit,
       });
-      this.materials.push(mat);
-      const m = new THREE.Mesh(streakGeo, mat);
-      const x = side * (14.5 + ((i * 3.7) % 13.5));
-      const y = -4.2 + ((i * 2.9) % 16.5);
-      const z = -150 + ((i * 19.3) % 210);
-      m.position.set(x, y, z);
-      m.scale.z = 0.8 + (i % 3) * 0.55;
-      g.add(m);
-      this.cityTraffic.push({
-        mesh: m,
-        x,
-        y,
-        z,
+    }
+
+    // 34 flying speeder traffic streaks in 1 InstancedMesh (down from 34 draw calls!)
+    const streakGeo = new THREE.BoxGeometry(0.24, 0.16, 4.2);
+    this.cityTrafficMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.85,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.geometries.push(streakGeo);
+    this.materials.push(this.cityTrafficMat);
+
+    const trafficCount = 34;
+    this.cityTrafficIM = new THREE.InstancedMesh(streakGeo, this.cityTrafficMat, trafficCount);
+    this.cityTrafficIM.frustumCulled = false;
+    g.add(this.cityTrafficIM);
+
+    for (let i = 0; i < trafficCount; i++) {
+      const side = i % 2 === 0 ? -1 : 1;
+      const dir = i % 3 === 0 ? -1 : 1;
+      const hex = dir > 0 ? (i % 4 === 0 ? 0x22d3ee : 0xe0f2fe) : i % 4 === 1 ? 0xff2e93 : 0xff3b54;
+      _col.setHex(hex);
+      this.cityTrafficIM.setColorAt(i, _col);
+      this.cityTrafficStates.push({
+        x: side * (14.5 + ((i * 3.7) % 13.5)),
+        y: -4.2 + ((i * 2.9) % 16.5),
+        z: -150 + ((i * 19.3) % 210),
         speed: 34 + (i % 5) * 9,
         dir,
+        scaleZ: 0.8 + (i % 3) * 0.55,
+        hex,
       });
     }
+    if (this.cityTrafficIM.instanceColor) this.cityTrafficIM.instanceColor.needsUpdate = true;
 
-    // Diagonal light rain streaks across the dark purple city skyway (1 draw call)
+    // Light rain streaks (1 draw call)
     this.rainPositions = new Float32Array(this.maxRain * 6);
     for (let i = 0; i < this.maxRain; i++) {
       const rx = (Math.random() - 0.5) * 56;
@@ -560,7 +668,7 @@ export class LivingEnvironmentSet {
     g.add(this.rainLines);
   }
 
-  // ─── 3. COBALT TUNNEL: Rotating Machinery + Electric Sparks + Coolant Mist ──
+  // ─── 3. COBALT TUNNEL: 3 Turbine IMs + 6 Reactor Meshes + 1 Spark + 1 Mist + 1 Beacon = 12 ─
   private buildCobaltTunnel(): void {
     const g = new THREE.Group();
     this.arenaGroups.cobalt_tunnel = g;
@@ -585,73 +693,83 @@ export class LivingEnvironmentSet {
     });
     this.materials.push(steelMat, darkMat, glowRingMat);
 
-    const buildTurbine = (radius: number, bladeCount: number): THREE.Group => {
-      const wheel = new THREE.Group();
-      const rim = new THREE.Mesh(new THREE.TorusGeometry(radius, radius * 0.08, 8, 28), steelMat);
-      wheel.add(rim);
-      const hub = new THREE.Mesh(new THREE.CylinderGeometry(radius * 0.24, radius * 0.24, radius * 0.28, 12), darkMat);
-      hub.rotation.x = Math.PI / 2;
-      wheel.add(hub);
-      const accent = new THREE.Mesh(new THREE.TorusGeometry(radius * 0.86, radius * 0.02, 6, 28), glowRingMat);
-      wheel.add(accent);
+    // Build ONE merged turbine template split into 3 materials -> 3 InstancedMeshes for all 8 turbines!
+    const radius = 3.4;
+    const bladeCount = 7;
+    const steelParts: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [
+      { geometry: new THREE.TorusGeometry(radius, radius * 0.08, 8, 28), matrix: new THREE.Matrix4() },
+    ];
+    for (let b = 0; b < bladeCount; b++) {
+      const ang = (b / bladeCount) * Math.PI * 2;
+      steelParts.push({
+        geometry: new THREE.BoxGeometry(radius * 0.72, radius * 0.16, radius * 0.08),
+        matrix: new THREE.Matrix4().compose(
+          new THREE.Vector3(Math.cos(ang) * radius * 0.52, Math.sin(ang) * radius * 0.52, 0),
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0.35, ang)),
+          new THREE.Vector3(1, 1, 1)
+        ),
+      });
+    }
+    const darkGeo = mergeNormalizedGeometries([
+      {
+        geometry: new THREE.CylinderGeometry(radius * 0.24, radius * 0.24, radius * 0.28, 12),
+        matrix: new THREE.Matrix4().makeRotationX(Math.PI / 2),
+      },
+    ]);
+    const steelGeo = mergeNormalizedGeometries(steelParts);
+    const glowGeo = mergeNormalizedGeometries([
+      { geometry: new THREE.TorusGeometry(radius * 0.86, radius * 0.02, 6, 28), matrix: new THREE.Matrix4() },
+    ]);
+    this.geometries.push(steelGeo, darkGeo, glowGeo);
 
-      for (let b = 0; b < bladeCount; b++) {
-        const ang = (b / bladeCount) * Math.PI * 2;
-        const blade = new THREE.Mesh(
-          new THREE.BoxGeometry(radius * 0.72, radius * 0.16, radius * 0.08),
-          steelMat
-        );
-        blade.position.set(Math.cos(ang) * radius * 0.52, Math.sin(ang) * radius * 0.52, 0);
-        blade.rotation.z = ang;
-        blade.rotation.y = 0.35;
-        wheel.add(blade);
-      }
-      return wheel;
-    };
+    const turbineCount = 8;
+    this.cobaltTurbineSteelIM = new THREE.InstancedMesh(steelGeo, steelMat, turbineCount);
+    this.cobaltTurbineDarkIM = new THREE.InstancedMesh(darkGeo, darkMat, turbineCount);
+    this.cobaltTurbineGlowIM = new THREE.InstancedMesh(glowGeo, glowRingMat, turbineCount);
+    for (const im of [this.cobaltTurbineSteelIM, this.cobaltTurbineDarkIM, this.cobaltTurbineGlowIM]) {
+      im.frustumCulled = false;
+      g.add(im);
+    }
 
-    // 8 wall-mounted rotating industrial turbine fans lining both flanks of the tunnel
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < turbineCount; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const holder = new THREE.Group();
-      holder.rotation.y = side * (Math.PI * 0.5);
-      const turbine = buildTurbine(3.4, 7);
-      holder.add(turbine);
-      const baseZ = 48 - Math.floor(i / 2) * 52;
-      holder.position.set(side * 15.9, -0.4 + (i % 2) * 1.4, baseZ);
-      g.add(holder);
-      this.cobaltTurbines.push({
-        mesh: turbine,
-        baseZ,
+      this.cobaltTurbineStates.push({
+        side,
+        y: -0.4 + (i % 2) * 1.4,
+        z: 48 - Math.floor(i / 2) * 52,
+        angle: i * 0.5,
         speed: (side > 0 ? 1 : -1) * (1.1 + (i % 3) * 0.45),
-        axis: 'x',
       });
     }
 
-    // 2 massive distant counter-rotating reactor rings framing the far tunnel horizon
+    // 2 distant counter-rotating reactor rings merged by material (6 draw calls instead of 28!)
     for (let i = 0; i < 2; i++) {
       const ring = new THREE.Group();
-      const outer = new THREE.Mesh(new THREE.TorusGeometry(20.5 + i * 2.5, 0.85, 8, 48), steelMat);
-      ring.add(outer);
-      const light = new THREE.Mesh(new THREE.TorusGeometry(19.6 + i * 2.5, 0.14, 6, 48), glowRingMat);
-      ring.add(light);
+      const rr = 20.5 + i * 2.5;
+      const outerMesh = new THREE.Mesh(new THREE.TorusGeometry(rr, 0.85, 8, 48), steelMat);
+      const lightMesh = new THREE.Mesh(new THREE.TorusGeometry(rr - 0.9, 0.14, 6, 48), glowRingMat);
+      const lugParts: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
       for (let k = 0; k < 12; k++) {
         const a = (k / 12) * Math.PI * 2;
-        const lug = new THREE.Mesh(new THREE.BoxGeometry(1.4, 2.2, 1.8), darkMat);
-        lug.position.set(Math.cos(a) * (20.5 + i * 2.5), Math.sin(a) * (20.5 + i * 2.5), 0);
-        lug.rotation.z = a;
-        ring.add(lug);
+        lugParts.push({
+          geometry: new THREE.BoxGeometry(1.4, 2.2, 1.8),
+          matrix: new THREE.Matrix4().compose(
+            new THREE.Vector3(Math.cos(a) * rr, Math.sin(a) * rr, 0),
+            new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, a)),
+            new THREE.Vector3(1, 1, 1)
+          ),
+        });
       }
+      const lugMesh = new THREE.Mesh(mergeNormalizedGeometries(lugParts), darkMat);
+      this.geometries.push(outerMesh.geometry, lightMesh.geometry, lugMesh.geometry);
+      ring.add(outerMesh, lightMesh, lugMesh);
       ring.position.set(0, 1.2, -92 - i * 32);
       g.add(ring);
-      this.cobaltTurbines.push({
-        mesh: ring,
-        baseZ: ring.position.z,
-        speed: i === 0 ? 0.42 : -0.32,
-        axis: 'z',
-      });
+      this.cobaltReactorGroups.push(ring);
+      this.cobaltReactorSpeeds.push(i === 0 ? 0.42 : -0.32);
     }
 
-    // Electric arc spark bursts snapping intermittently off outer conduits
+    // Electric arc spark bursts (1 InstancedMesh)
     const sparkGeo = new THREE.BoxGeometry(0.08, 0.08, 1.15);
     this.cobaltSparkMat = new THREE.MeshBasicMaterial({
       color: 0xe0f7ff,
@@ -677,9 +795,9 @@ export class LivingEnvironmentSet {
 
     this.cobaltSparkFlash = new THREE.PointLight(0x7dd3fc, 0, 32, 1.9);
     this.cobaltSparkFlash.castShadow = false;
-    g.add(this.cobaltSparkFlash);
+    this.cobaltSparkFlash.visible = true;
 
-    // Subtle cool blue mist drifting along lower outer rails
+    // Coolant mist (1 InstancedMesh)
     const mistTex = createSoftVaporTexture('rgba(110,195,255,0.62)');
     const mistGeo = new THREE.PlaneGeometry(1, 1);
     this.cobaltMistMat = new THREE.MeshBasicMaterial({
@@ -722,25 +840,35 @@ export class LivingEnvironmentSet {
       });
     }
 
-    // Staggered blue/amber tunnel service strobes sweeping past
+    // 12 staggered blue/amber service strobes in 1 InstancedMesh (down from 12 draw calls!)
     const strobeGeo = new THREE.SphereGeometry(0.24, 8, 8);
+    this.cobaltBeaconMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
     this.geometries.push(strobeGeo);
+    this.materials.push(this.cobaltBeaconMat);
+    this.cobaltBeaconIM = new THREE.InstancedMesh(strobeGeo, this.cobaltBeaconMat, 12);
+    this.cobaltBeaconIM.frustumCulled = false;
     for (let i = 0; i < 12; i++) {
       const side = i % 2 === 0 ? -1 : 1;
-      const isAmber = i % 4 === 0;
-      const mat = new THREE.MeshBasicMaterial({
-        color: isAmber ? 0xfbbf24 : 0x38bdf8,
-        transparent: true,
-        opacity: 0.9,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
+      const hex = i % 4 === 0 ? 0xfbbf24 : 0x38bdf8;
+      this.cobaltBeaconStates.push({
+        x: side * 15.8,
+        y: 3.8 + (i % 2) * 2.4,
+        z: 24 - Math.floor(i / 2) * 28,
+        phase: i * 0.65,
+        freq: 3.1,
+        hex,
       });
-      this.materials.push(mat);
-      const m = new THREE.Mesh(strobeGeo, mat);
-      m.position.set(side * 15.8, 3.8 + (i % 2) * 2.4, 24 - Math.floor(i / 2) * 28);
-      g.add(m);
-      this.cobaltBeacons.push({ mat, phase: i * 0.65, freq: 3.1, maxOpacity: 0.95 });
+      _col.setHex(hex);
+      this.cobaltBeaconIM.setColorAt(i, _col);
     }
+    if (this.cobaltBeaconIM.instanceColor) this.cobaltBeaconIM.instanceColor.needsUpdate = true;
+    g.add(this.cobaltBeaconIM);
   }
 
   private spawnCobaltArc(): void {
@@ -773,32 +901,50 @@ export class LivingEnvironmentSet {
   public update(dt: number, scrollSpeed: number, activeTheme: ArenaThemeId, camera: THREE.Camera): void {
     this.elapsed += dt;
     const camQ = camera.quaternion;
-    const lowMode = this.quality === 'low';
+    const isHigh = this.quality === 'high';
+    const isLow = this.quality === 'low';
 
-    // Smooth cross-fade visibility across upgraded arenas
     (Object.keys(this.arenaGroups) as ArenaThemeId[]).forEach((id) => {
       const target = id === activeTheme ? 1 : 0;
       const prev = this.arenaAlphas[id] ?? 0;
       const next = THREE.MathUtils.damp(prev, target, 2.2, dt);
       const a = next < 0.01 ? 0 : next > 0.99 ? 1 : next;
       this.arenaAlphas[id] = a;
-      const grp = this.arenaGroups[id]!;
-      grp.visible = a > 0.01;
+      this.arenaGroups[id]!.visible = a > 0.01;
     });
 
-    // Update Emerald Trench
+    // ─── Update Emerald Trench ───────────────────────────────────────────────
     const emAlpha = this.arenaAlphas.emerald_trench ?? 0;
-    if (emAlpha > 0.01) {
-      for (const d of this.emeraldDrones) {
-        d.z += (scrollSpeed * 0.45 + d.speed) * dt;
-        if (d.z > 55) d.z = -155;
-        else if (d.z < -165) d.z = 52;
-        d.group.position.set(d.x, d.y + Math.sin(this.elapsed * 1.4 + d.bobPhase) * 0.45, d.z);
-        d.navBeacon.opacity = emAlpha * (0.35 + 0.65 * (0.5 + 0.5 * Math.sin(this.elapsed * 5.2 + d.bobPhase)));
+    if (emAlpha > 0.01 && !isLow) {
+      if (isHigh) {
+        for (let i = 0; i < this.emeraldDroneStates.length; i++) {
+          const d = this.emeraldDroneStates[i];
+          d.z += (scrollSpeed * 0.45 + d.speed) * dt;
+          if (d.z > 55) d.z = -155;
+          else if (d.z < -165) d.z = 52;
+          _v.set(d.x, d.y + Math.sin(this.elapsed * 1.4 + d.bobPhase) * 0.45, d.z);
+          _q.identity();
+          _s.setScalar(d.scale);
+          _m4.compose(_v, _q, _s);
+          this.emeraldDroneHullIM.setMatrixAt(i, _m4);
+          this.emeraldDronePodIM.setMatrixAt(i, _m4);
+          this.emeraldDroneTrimIM.setMatrixAt(i, _m4);
+          this.emeraldDroneThrustIM.setMatrixAt(i, _m4);
+          this.emeraldDroneNavIM.setMatrixAt(i, _m4);
+          const pulse = emAlpha * (0.35 + 0.65 * (0.5 + 0.5 * Math.sin(this.elapsed * 5.2 + d.bobPhase)));
+          _col.setHex(d.navHex).multiplyScalar(pulse);
+          this.emeraldDroneNavIM.setColorAt(i, _col);
+        }
+        this.emeraldDroneHullIM.instanceMatrix.needsUpdate = true;
+        this.emeraldDronePodIM.instanceMatrix.needsUpdate = true;
+        this.emeraldDroneTrimIM.instanceMatrix.needsUpdate = true;
+        this.emeraldDroneThrustIM.instanceMatrix.needsUpdate = true;
+        this.emeraldDroneNavIM.instanceMatrix.needsUpdate = true;
+        if (this.emeraldDroneNavIM.instanceColor) this.emeraldDroneNavIM.instanceColor.needsUpdate = true;
       }
 
       this.emeraldSteamMat.opacity = 0.2 * emAlpha;
-      const maxS = lowMode ? Math.floor(this.emeraldSteam.length * 0.5) : this.emeraldSteam.length;
+      const maxS = isHigh ? this.emeraldSteam.length : 16;
       for (let i = 0; i < this.emeraldSteam.length; i++) {
         if (i >= maxS) {
           _m4.makeScale(0, 0, 0);
@@ -831,41 +977,64 @@ export class LivingEnvironmentSet {
       }
       this.emeraldSteamMesh.instanceMatrix.needsUpdate = true;
 
-      for (const b of this.emeraldBeacons) {
+      for (let i = 0; i < this.emeraldBeaconStates.length; i++) {
+        const b = this.emeraldBeaconStates[i];
         const pulse = Math.pow(0.5 + 0.5 * Math.sin(this.elapsed * b.freq + b.phase), 3);
-        b.mat.opacity = emAlpha * b.maxOpacity * (0.15 + 0.85 * pulse);
+        const s = 0.65 + 0.55 * pulse;
+        _m4.compose(_v.set(b.x, b.y, b.z), _q.identity(), _s.setScalar(s));
+        this.emeraldBeaconIM.setMatrixAt(i, _m4);
+        _col.setHex(b.hex).multiplyScalar(emAlpha * (0.2 + 0.9 * pulse));
+        this.emeraldBeaconIM.setColorAt(i, _col);
       }
+      this.emeraldBeaconIM.instanceMatrix.needsUpdate = true;
+      if (this.emeraldBeaconIM.instanceColor) this.emeraldBeaconIM.instanceColor.needsUpdate = true;
     }
 
-    // Update Neon Megacity
+    // ─── Update Neon Megacity ────────────────────────────────────────────────
     const cityAlpha = this.arenaAlphas.neon_megacity ?? 0;
-    if (cityAlpha > 0.01) {
-      for (const t of this.cityFarTowers) {
-        t.z += scrollSpeed * 0.62 * dt;
-        if (t.z > t.wrapLimit) t.z -= t.span;
-        t.obj.position.z = t.z;
-      }
-      for (const bb of this.cityBillboards) {
-        bb.z += scrollSpeed * dt;
-        if (bb.z > bb.wrapLimit) bb.z -= bb.span;
-        bb.obj.position.z = bb.z;
-      }
-      for (const tr of this.cityTraffic) {
-        tr.z += (scrollSpeed * 0.25 + tr.speed * tr.dir) * dt;
-        if (tr.z > 68) tr.z -= 220;
-        else if (tr.z < -158) tr.z += 220;
-        tr.mesh.position.z = tr.z;
-        const mat = tr.mesh.material as THREE.MeshBasicMaterial;
-        mat.opacity = 0.82 * cityAlpha;
-      }
-      for (const b of this.cityBeacons) {
-        const pulse = Math.sin(this.elapsed * b.freq + b.phase) > 0.4 ? 1 : 0.12;
-        b.mat.opacity = cityAlpha * b.maxOpacity * pulse;
+    if (cityAlpha > 0.01 && !isLow) {
+      if (isHigh) {
+        for (let i = 0; i < this.cityFarTowerStates.length; i++) {
+          const t = this.cityFarTowerStates[i];
+          t.z += scrollSpeed * 0.62 * dt;
+          if (t.z > t.wrapLimit) t.z -= t.span;
+          _m4.compose(_v.set(t.x, -8 + t.h * 0.5, t.z), _q.identity(), _s.set(t.w, t.h, t.d));
+          this.cityFarTowerIM.setMatrixAt(i, _m4);
+          const blink = Math.sin(this.elapsed * t.freq + t.phase) > 0.4 ? 1 : 0.08;
+          _m4.compose(_v.set(t.x, -8 + t.h + 0.9, t.z), _q.identity(), _s.setScalar(blink));
+          this.cityFarBeaconIM.setMatrixAt(i, _m4);
+        }
+        this.cityFarTowerIM.instanceMatrix.needsUpdate = true;
+        this.cityFarBeaconIM.instanceMatrix.needsUpdate = true;
+
+        for (let i = 0; i < this.cityBillboardStates.length; i++) {
+          const bb = this.cityBillboardStates[i];
+          bb.z += scrollSpeed * dt;
+          if (bb.z > bb.wrapLimit) bb.z -= bb.span;
+          _e.set(0, bb.rotY, 0);
+          _q.setFromEuler(_e);
+          _m4.compose(_v.set(bb.x, bb.y, bb.z), _q, _s.set(1, 1, 1));
+          this.cityBillboardFrameIM.setMatrixAt(i, _m4);
+          this.cityBillboardScreenIMs[bb.texIdx].setMatrixAt(bb.instIdx, _m4);
+        }
+        this.cityBillboardFrameIM.instanceMatrix.needsUpdate = true;
+        for (const im of this.cityBillboardScreenIMs) im.instanceMatrix.needsUpdate = true;
+
+        this.cityTrafficMat.opacity = 0.85 * cityAlpha;
+        for (let i = 0; i < this.cityTrafficStates.length; i++) {
+          const tr = this.cityTrafficStates[i];
+          tr.z += (scrollSpeed * 0.25 + tr.speed * tr.dir) * dt;
+          if (tr.z > 68) tr.z -= 220;
+          else if (tr.z < -158) tr.z += 220;
+          _m4.compose(_v.set(tr.x, tr.y, tr.z), _q.identity(), _s.set(1, 1, tr.scaleZ));
+          this.cityTrafficIM.setMatrixAt(i, _m4);
+        }
+        this.cityTrafficIM.instanceMatrix.needsUpdate = true;
       }
 
-      // Light rain streaking diagonally down past camera
+      // Rain streaks (240 High, 70 Medium, hidden Low)
       this.rainMat.opacity = 0.24 * cityAlpha;
-      const rainCount = lowMode ? Math.floor(this.maxRain * 0.45) : this.maxRain;
+      const rainCount = isHigh ? this.maxRain : 70;
       this.rainLines.geometry.setDrawRange(0, rainCount * 2);
       const rPos = this.rainPositions;
       for (let i = 0; i < rainCount; i++) {
@@ -889,22 +1058,35 @@ export class LivingEnvironmentSet {
       (this.rainLines.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     }
 
-    // Update Cobalt Tunnel
+    // ─── Update Cobalt Tunnel ────────────────────────────────────────────────
     const cobAlpha = this.arenaAlphas.cobalt_tunnel ?? 0;
-    if (cobAlpha > 0.01) {
-      for (const turb of this.cobaltTurbines) {
-        turb.mesh.rotation.z += turb.speed * dt;
-        if (turb.axis === 'x' && turb.mesh.parent) {
-          turb.baseZ += scrollSpeed * dt;
-          if (turb.baseZ > 68) turb.baseZ -= 208;
-          turb.mesh.parent.position.z = turb.baseZ;
+    if (cobAlpha > 0.01 && !isLow) {
+      if (isHigh) {
+        for (let i = 0; i < this.cobaltTurbineStates.length; i++) {
+          const t = this.cobaltTurbineStates[i];
+          t.angle += t.speed * dt;
+          t.z += scrollSpeed * dt;
+          if (t.z > 68) t.z -= 208;
+          _e.set(0, t.side * Math.PI * 0.5, t.angle, 'YXZ');
+          _q.setFromEuler(_e);
+          _m4.compose(_v.set(t.side * 15.9, t.y, t.z), _q, _s.set(1, 1, 1));
+          this.cobaltTurbineSteelIM.setMatrixAt(i, _m4);
+          this.cobaltTurbineDarkIM.setMatrixAt(i, _m4);
+          this.cobaltTurbineGlowIM.setMatrixAt(i, _m4);
         }
+        this.cobaltTurbineSteelIM.instanceMatrix.needsUpdate = true;
+        this.cobaltTurbineDarkIM.instanceMatrix.needsUpdate = true;
+        this.cobaltTurbineGlowIM.instanceMatrix.needsUpdate = true;
+      }
+
+      for (let i = 0; i < this.cobaltReactorGroups.length; i++) {
+        this.cobaltReactorGroups[i].rotation.z += this.cobaltReactorSpeeds[i] * dt;
       }
 
       this.cobaltSparkTimer -= dt;
       if (this.cobaltSparkTimer <= 0) {
         this.spawnCobaltArc();
-        this.cobaltSparkTimer = lowMode ? 0.55 + Math.random() * 0.45 : 0.24 + Math.random() * 0.34;
+        this.cobaltSparkTimer = isHigh ? 0.24 + Math.random() * 0.34 : 0.6 + Math.random() * 0.4;
       }
 
       if (this.cobaltSparkFlashVal > 0.05) {
@@ -947,7 +1129,7 @@ export class LivingEnvironmentSet {
       }
 
       this.cobaltMistMat.opacity = 0.14 * cobAlpha;
-      const maxM = lowMode ? Math.floor(this.cobaltMist.length * 0.5) : this.cobaltMist.length;
+      const maxM = isHigh ? this.cobaltMist.length : 10;
       for (let i = 0; i < this.cobaltMist.length; i++) {
         if (i >= maxM) {
           _m4.makeScale(0, 0, 0);
@@ -975,14 +1157,26 @@ export class LivingEnvironmentSet {
       }
       this.cobaltMistMesh.instanceMatrix.needsUpdate = true;
 
-      for (const b of this.cobaltBeacons) {
+      for (let i = 0; i < this.cobaltBeaconStates.length; i++) {
+        const b = this.cobaltBeaconStates[i];
         const pulse = Math.pow(0.5 + 0.5 * Math.sin(this.elapsed * b.freq + b.phase), 2.5);
-        b.mat.opacity = cobAlpha * b.maxOpacity * (0.18 + 0.82 * pulse);
+        _m4.compose(_v.set(b.x, b.y, b.z), _q.identity(), _s.setScalar(0.65 + 0.55 * pulse));
+        this.cobaltBeaconIM.setMatrixAt(i, _m4);
+        _col.setHex(b.hex).multiplyScalar(cobAlpha * (0.2 + 0.9 * pulse));
+        this.cobaltBeaconIM.setColorAt(i, _col);
       }
+      this.cobaltBeaconIM.instanceMatrix.needsUpdate = true;
+      if (this.cobaltBeaconIM.instanceColor) this.cobaltBeaconIM.instanceColor.needsUpdate = true;
+    } else if (this.cobaltSparkFlashVal > 0 || this.cobaltSparkFlash.intensity > 0) {
+      this.cobaltSparkFlashVal = 0;
+      this.cobaltSparkFlash.intensity = 0;
     }
   }
 
   public dispose(): void {
+    if (this.cobaltSparkFlash?.parent) {
+      this.cobaltSparkFlash.parent.remove(this.cobaltSparkFlash);
+    }
     this.geometries.forEach((g) => g.dispose());
     this.materials.forEach((m) => m.dispose());
     this.textures.forEach((t) => t.dispose());

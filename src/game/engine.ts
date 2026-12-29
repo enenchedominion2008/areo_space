@@ -6,8 +6,14 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { AudioEngine } from './audio';
 import { CyberTrenchEnvironment } from './environment';
 import { LivingEnvironmentSet } from './envLiving';
-import { CinematicEffectsSystem, createLaserSheathMaterial } from './effects';
-import { loadGraphicsQuality, saveGraphicsQuality, type GraphicsQuality } from './graphics';
+import { CinematicEffectsSystem, createInstancedLaserSheathMaterial } from './effects';
+import { PerfOverlay } from './perfOverlay';
+import {
+  loadGraphicsQuality,
+  saveGraphicsQuality,
+  type GraphicsQuality,
+  type ResolvedGraphicsQuality,
+} from './graphics';
 import { applyPbrShadowFlags, createCinematicLightRig, createSpaceEnvironmentMap, type CinematicLightRig } from './lighting';
 import { updateShipShaderTime } from './hullTextures';
 import { triggerShieldRipple, updateShieldRipple } from './shieldShader';
@@ -20,6 +26,7 @@ import {
   createPlayerShip,
   createWingmanEscortMesh,
   disposeObjectTree,
+  setEnemyHitFlash,
   type AreaHazardVisuals,
   type EnemyRig,
   type PlayerShipRig,
@@ -85,14 +92,15 @@ const BOSS_SLOWMO_DURATION = 1.25;
 
 interface PlayerBolt {
   active: boolean;
-  mesh: THREE.Mesh;
-  sheathMat: THREE.ShaderMaterial;
   x: number;
   y: number;
   z: number;
   vx: number;
   vy: number;
   vz: number;
+  sx: number;
+  sy: number;
+  sz: number;
   damage: number;
   homing: boolean;
   splash: boolean;
@@ -100,24 +108,31 @@ interface PlayerBolt {
   targetEnemyId: number | null;
   trailAccum: number;
   colorHex: number;
+  coreColor: THREE.Color;
+  sheathColor: THREE.Color;
+  sheathOpacity: number;
   visualOnly?: boolean;
 }
 
 interface EnemyBolt {
   active: boolean;
-  mesh: THREE.Mesh;
-  sheathMat: THREE.ShaderMaterial;
   x: number;
   y: number;
   z: number;
   vx: number;
   vy: number;
   vz: number;
+  sx: number;
+  sy: number;
+  sz: number;
   damage: number;
   isHeavy: boolean;
   pattern: EnemyBoltPattern;
   hp: number;
   age: number;
+  coreColor: THREE.Color;
+  sheathColor: THREE.Color;
+  sheathOpacity: number;
 }
 
 interface EnemyBomb {
@@ -229,6 +244,14 @@ export class SpaceShooterEngine {
 
   private isSoftwareGl: boolean;
   private graphicsQuality: GraphicsQuality;
+  private resolvedQuality: ResolvedGraphicsQuality;
+  private autoCooldownTimer = 3.0;
+  private autoLowTimer = 0;
+  private autoHighTimer = 0;
+  private autoMaxTier: ResolvedGraphicsQuality = 'high';
+  private autoSampleTime = 0;
+  private autoSampleFrames = 0;
+  private perfOverlay: PerfOverlay;
   private renderer: THREE.WebGLRenderer;
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
@@ -246,9 +269,22 @@ export class SpaceShooterEngine {
   private shieldPulseRingMesh: THREE.Mesh;
   private shieldPulseRingTimer = 0;
 
-  // Pools & active actors
+  // Pools & active actors (ALL bolts rendered in 4 InstancedMeshes total!)
   private playerBolts: PlayerBolt[] = [];
   private enemyBolts: EnemyBolt[] = [];
+  private playerBoltCoreIM!: THREE.InstancedMesh;
+  private playerBoltSheathIM!: THREE.InstancedMesh;
+  private playerBoltOpacityAttr!: THREE.InstancedBufferAttribute;
+  private enemyBoltCoreIM!: THREE.InstancedMesh;
+  private enemyBoltSheathIM!: THREE.InstancedMesh;
+  private enemyBoltOpacityAttr!: THREE.InstancedBufferAttribute;
+  private readonly boltMat4 = new THREE.Matrix4();
+  private readonly boltPos = new THREE.Vector3();
+  private readonly boltDir = new THREE.Vector3();
+  private readonly boltQuat = new THREE.Quaternion();
+  private readonly boltScale = new THREE.Vector3();
+  private readonly boltForwardZ = new THREE.Vector3(0, 0, 1);
+  private readonly boltZeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
   private enemyBombs: EnemyBomb[] = [];
   private enemies: EnemyActor[] = [];
   private areaHazards: AreaHazard[] = [];
@@ -408,6 +444,11 @@ export class SpaceShooterEngine {
     this.jetId = initialJet;
     this.isSoftwareGl = detectSoftwareGl();
     this.graphicsQuality = loadGraphicsQuality();
+    this.resolvedQuality = this.isSoftwareGl
+      ? 'low'
+      : this.graphicsQuality === 'auto'
+      ? 'medium'
+      : this.graphicsQuality;
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
@@ -417,13 +458,15 @@ export class SpaceShooterEngine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.shadowMap.enabled = this.graphicsQuality === 'high' && !this.isSoftwareGl;
+    this.renderer.shadowMap.enabled = this.resolvedQuality === 'high' && !this.isSoftwareGl;
+    this.renderer.info.autoReset = false;
     this.renderer.setPixelRatio(this.getTargetPixelRatio());
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     container.appendChild(this.renderer.domElement);
+    this.perfOverlay = new PerfOverlay(container);
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x030712);
@@ -437,17 +480,17 @@ export class SpaceShooterEngine {
     this.envTexture = createSpaceEnvironmentMap(this.renderer);
     this.scene.environment = this.envTexture;
 
-    this.lightRig = createCinematicLightRig(this.scene, this.graphicsQuality, this.isSoftwareGl);
+    this.lightRig = createCinematicLightRig(this.scene, this.resolvedQuality, this.isSoftwareGl);
     this.rimLight = this.lightRig.rimLight;
 
     this.environment = new CyberTrenchEnvironment(this.renderer, this.scene);
+    this.environment.setQuality(this.resolvedQuality);
     this.scene.add(this.environment.group);
-    this.livingEnv = new LivingEnvironmentSet(this.scene);
-    this.livingEnv.setQuality(this.graphicsQuality);
+    this.livingEnv = new LivingEnvironmentSet(this.scene, this.resolvedQuality);
 
     this.playerRig = createPlayerShip(this.jetId);
     this.playerRig.group.position.set(0, this.shipY, 0);
-    applyPbrShadowFlags(this.playerRig.group, this.graphicsQuality === 'high' && !this.isSoftwareGl, true);
+    applyPbrShadowFlags(this.playerRig.group, this.resolvedQuality === 'high' && !this.isSoftwareGl, true);
     this.scene.add(this.playerRig.group);
 
     // Expanding EMP shockwave ring for Phantom special ability
@@ -485,17 +528,17 @@ export class SpaceShooterEngine {
 
     this.initBoltPools();
 
-    // Instanced explosion particle pool
     // Cinematic multi-layer effects (fire, smoke, sparks, debris, shockwaves, flash light)
-    this.effects = new CinematicEffectsSystem(this.scene, this.graphicsQuality);
+    this.effects = new CinematicEffectsSystem(this.scene, this.resolvedQuality);
 
     if (!this.isSoftwareGl) {
       const w = container.clientWidth || window.innerWidth;
       const h = container.clientHeight || window.innerHeight;
+      const [bw, bh] = this.getBloomResolution(w, h);
       this.composer = new EffectComposer(this.renderer);
       this.composer.setPixelRatio(this.getTargetPixelRatio());
       this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.16, 0.36, 1.05);
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(bw, bh), 0.16, 0.36, 1.05);
       this.composer.addPass(this.bloomPass);
       this.composer.addPass(new OutputPass());
       this.renderer.compile(this.scene, this.camera);
@@ -526,35 +569,44 @@ export class SpaceShooterEngine {
   }
 
   private initBoltPools(): void {
-    // Thinner, brighter console-style laser bolts: incandescent core + soft feathered sheath
+    const pCount = 110;
     const pBoltCoreGeo = new THREE.CylinderGeometry(0.032, 0.032, 4.3, 6);
     pBoltCoreGeo.rotateX(Math.PI / 2);
     const pBoltSheathGeo = new THREE.CylinderGeometry(0.095, 0.095, 4.9, 8);
     pBoltSheathGeo.rotateX(Math.PI / 2);
-    for (let i = 0; i < 110; i++) {
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0xdcfce7,
-        transparent: true,
-        opacity: 0.98,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const sheathMat = createLaserSheathMaterial(0x4ade80, 1.25);
-      const mesh = new THREE.Mesh(pBoltCoreGeo, mat);
-      const sheath = new THREE.Mesh(pBoltSheathGeo, sheathMat);
-      mesh.add(sheath);
-      mesh.visible = false;
-      this.scene.add(mesh);
+    this.playerBoltOpacityAttr = new THREE.InstancedBufferAttribute(new Float32Array(pCount), 1);
+    pBoltSheathGeo.setAttribute('aOpacity', this.playerBoltOpacityAttr);
+
+    const pCoreMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.98,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const pSheathMat = createInstancedLaserSheathMaterial(1.25);
+
+    this.playerBoltCoreIM = new THREE.InstancedMesh(pBoltCoreGeo, pCoreMat, pCount);
+    this.playerBoltSheathIM = new THREE.InstancedMesh(pBoltSheathGeo, pSheathMat, pCount);
+    this.playerBoltCoreIM.frustumCulled = false;
+    this.playerBoltSheathIM.frustumCulled = false;
+
+    for (let i = 0; i < pCount; i++) {
+      this.playerBoltCoreIM.setMatrixAt(i, this.boltZeroMat);
+      this.playerBoltSheathIM.setMatrixAt(i, this.boltZeroMat);
+      this.playerBoltCoreIM.setColorAt(i, _whiteColor);
+      this.playerBoltSheathIM.setColorAt(i, _whiteColor);
       this.playerBolts.push({
         active: false,
-        mesh,
-        sheathMat,
         x: 0,
         y: 0,
         z: 0,
         vx: 0,
         vy: 0,
-        vz: 0,
+        vz: -100,
+        sx: 1,
+        sy: 1,
+        sz: 1,
         damage: 1,
         homing: false,
         splash: false,
@@ -562,43 +614,128 @@ export class SpaceShooterEngine {
         targetEnemyId: null,
         trailAccum: 0,
         colorHex: 0x4ade80,
+        coreColor: new THREE.Color(0xdcfce7),
+        sheathColor: new THREE.Color(0x4ade80),
+        sheathOpacity: 0.72,
       });
     }
+    this.scene.add(this.playerBoltCoreIM, this.playerBoltSheathIM);
 
-    // Sleeker glowing enemy energy shots: tight bright core + soft outer plasma aura
+    // Enemy bolts rendered in 2 InstancedMeshes (core + feathered sheath)
+    const eCount = 96;
     const eBoltCoreGeo = new THREE.SphereGeometry(0.19, 8, 8);
     const eBoltSheathGeo = new THREE.SphereGeometry(0.36, 10, 10);
-    for (let i = 0; i < 96; i++) {
-      const eBoltMat = new THREE.MeshBasicMaterial({
-        color: 0xfff3d6,
-        transparent: true,
-        opacity: 0.98,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const sheathMat = createLaserSheathMaterial(0xff7b1c, 0.45);
-      sheathMat.uniforms.uOpacity.value = 0.78;
-      const mesh = new THREE.Mesh(eBoltCoreGeo, eBoltMat);
-      const sheath = new THREE.Mesh(eBoltSheathGeo, sheathMat);
-      mesh.add(sheath);
-      mesh.visible = false;
-      this.scene.add(mesh);
+    this.enemyBoltOpacityAttr = new THREE.InstancedBufferAttribute(new Float32Array(eCount), 1);
+    eBoltSheathGeo.setAttribute('aOpacity', this.enemyBoltOpacityAttr);
+
+    const eCoreMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.98,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    const eSheathMat = createInstancedLaserSheathMaterial(0.45);
+
+    this.enemyBoltCoreIM = new THREE.InstancedMesh(eBoltCoreGeo, eCoreMat, eCount);
+    this.enemyBoltSheathIM = new THREE.InstancedMesh(eBoltSheathGeo, eSheathMat, eCount);
+    this.enemyBoltCoreIM.frustumCulled = false;
+    this.enemyBoltSheathIM.frustumCulled = false;
+
+    for (let i = 0; i < eCount; i++) {
+      this.enemyBoltCoreIM.setMatrixAt(i, this.boltZeroMat);
+      this.enemyBoltSheathIM.setMatrixAt(i, this.boltZeroMat);
+      this.enemyBoltCoreIM.setColorAt(i, _whiteColor);
+      this.enemyBoltSheathIM.setColorAt(i, _whiteColor);
       this.enemyBolts.push({
         active: false,
-        mesh,
-        sheathMat,
         x: 0,
         y: 0,
         z: 0,
         vx: 0,
         vy: 0,
-        vz: 0,
+        vz: 20,
+        sx: 1,
+        sy: 1,
+        sz: 1,
         damage: 16,
         isHeavy: false,
         pattern: 'aimed',
         hp: 1,
         age: 0,
+        coreColor: new THREE.Color(0xfff3d6),
+        sheathColor: new THREE.Color(0xff7b1c),
+        sheathOpacity: 0.76,
       });
+    }
+    this.scene.add(this.enemyBoltCoreIM, this.enemyBoltSheathIM);
+  }
+
+  private syncBoltInstances(): void {
+    let anyPlayerDirty = false;
+    for (let i = 0; i < this.playerBolts.length; i++) {
+      const b = this.playerBolts[i];
+      if (!b.active) {
+        this.playerBoltCoreIM.setMatrixAt(i, this.boltZeroMat);
+        this.playerBoltSheathIM.setMatrixAt(i, this.boltZeroMat);
+        this.playerBoltOpacityAttr.setX(i, 0);
+        continue;
+      }
+      anyPlayerDirty = true;
+      this.boltPos.set(b.x, b.y, b.z);
+      if (Math.abs(b.vx) > 0.2 || Math.abs(b.vy) > 0.2) {
+        this.boltDir.set(b.vx, b.vy, b.vz).normalize();
+        this.boltQuat.setFromUnitVectors(this.boltForwardZ, this.boltDir);
+      } else {
+        this.boltQuat.identity();
+      }
+      this.boltScale.set(b.sx, b.sy, b.sz);
+      this.boltMat4.compose(this.boltPos, this.boltQuat, this.boltScale);
+      this.playerBoltCoreIM.setMatrixAt(i, this.boltMat4);
+      this.playerBoltSheathIM.setMatrixAt(i, this.boltMat4);
+      this.playerBoltCoreIM.setColorAt(i, b.coreColor);
+      this.playerBoltSheathIM.setColorAt(i, b.sheathColor);
+      this.playerBoltOpacityAttr.setX(i, b.sheathOpacity);
+    }
+    this.playerBoltCoreIM.instanceMatrix.needsUpdate = true;
+    this.playerBoltSheathIM.instanceMatrix.needsUpdate = true;
+    this.playerBoltOpacityAttr.needsUpdate = true;
+    if (anyPlayerDirty) {
+      if (this.playerBoltCoreIM.instanceColor) this.playerBoltCoreIM.instanceColor.needsUpdate = true;
+      if (this.playerBoltSheathIM.instanceColor) this.playerBoltSheathIM.instanceColor.needsUpdate = true;
+    }
+
+    let anyEnemyDirty = false;
+    for (let i = 0; i < this.enemyBolts.length; i++) {
+      const b = this.enemyBolts[i];
+      if (!b.active) {
+        this.enemyBoltCoreIM.setMatrixAt(i, this.boltZeroMat);
+        this.enemyBoltSheathIM.setMatrixAt(i, this.boltZeroMat);
+        this.enemyBoltOpacityAttr.setX(i, 0);
+        continue;
+      }
+      anyEnemyDirty = true;
+      this.boltPos.set(b.x, b.y, b.z);
+      if (b.pattern !== 'tracking' && (Math.abs(b.vx) > 0.2 || Math.abs(b.vy) > 0.2)) {
+        this.boltDir.set(b.vx, b.vy, b.vz).normalize();
+        this.boltQuat.setFromUnitVectors(this.boltForwardZ, this.boltDir);
+      } else {
+        this.boltQuat.identity();
+      }
+      this.boltScale.set(b.sx, b.sy, b.sz);
+      this.boltMat4.compose(this.boltPos, this.boltQuat, this.boltScale);
+      this.enemyBoltCoreIM.setMatrixAt(i, this.boltMat4);
+      this.enemyBoltSheathIM.setMatrixAt(i, this.boltMat4);
+      this.enemyBoltCoreIM.setColorAt(i, b.coreColor);
+      this.enemyBoltSheathIM.setColorAt(i, b.sheathColor);
+      this.enemyBoltOpacityAttr.setX(i, b.sheathOpacity);
+    }
+    this.enemyBoltCoreIM.instanceMatrix.needsUpdate = true;
+    this.enemyBoltSheathIM.instanceMatrix.needsUpdate = true;
+    this.enemyBoltOpacityAttr.needsUpdate = true;
+    if (anyEnemyDirty) {
+      if (this.enemyBoltCoreIM.instanceColor) this.enemyBoltCoreIM.instanceColor.needsUpdate = true;
+      if (this.enemyBoltSheathIM.instanceColor) this.enemyBoltSheathIM.instanceColor.needsUpdate = true;
     }
   }
 
@@ -691,26 +828,31 @@ export class SpaceShooterEngine {
   private getTargetPixelRatio(): number {
     if (this.isSoftwareGl) return 1;
     const dpr = window.devicePixelRatio || 1;
-    return this.graphicsQuality === 'high' ? Math.min(dpr, 2) : Math.min(dpr, 1.25);
+    if (this.resolvedQuality === 'high') return Math.min(dpr, 1.5);
+    if (this.resolvedQuality === 'medium') return Math.min(dpr, 1.25);
+    return 1;
+  }
+
+  private getBloomResolution(w: number, h: number): [number, number] {
+    const scale = this.resolvedQuality === 'high' ? 0.5 : 0.25;
+    return [Math.max(1, Math.floor(w * scale)), Math.max(1, Math.floor(h * scale))];
   }
 
   public getGraphicsQuality(): GraphicsQuality {
     return this.graphicsQuality;
   }
 
-  public setGraphicsQuality(quality: GraphicsQuality): void {
-    if (this.graphicsQuality === quality) return;
-    this.graphicsQuality = quality;
-    saveGraphicsQuality(quality);
-
-    const highGpu = quality === 'high' && !this.isSoftwareGl;
+  private applyResolvedQuality(tier: ResolvedGraphicsQuality): void {
+    this.resolvedQuality = tier;
+    const highGpu = tier === 'high' && !this.isSoftwareGl;
     const targetPr = this.getTargetPixelRatio();
     this.renderer.setPixelRatio(targetPr);
     this.renderer.shadowMap.enabled = highGpu;
     this.renderer.shadowMap.needsUpdate = true;
-    this.lightRig.applyQuality(quality, this.isSoftwareGl);
-    this.effects.setQuality(quality);
-    this.livingEnv.setQuality(quality);
+    this.lightRig.applyQuality(tier, this.isSoftwareGl);
+    this.effects.setQuality(tier);
+    this.environment.setQuality(tier);
+    this.livingEnv.setQuality(tier);
     applyPbrShadowFlags(this.playerRig.group, highGpu, true);
     if (this.coopPartnerRig) {
       applyPbrShadowFlags(this.coopPartnerRig.group, highGpu, true);
@@ -727,7 +869,85 @@ export class SpaceShooterEngine {
       this.composer.setSize(w, h);
     }
     if (this.bloomPass) {
-      this.bloomPass.resolution.set(w, h);
+      const [bw, bh] = this.getBloomResolution(w, h);
+      this.bloomPass.resolution.set(bw, bh);
+    }
+  }
+
+  public setGraphicsQuality(quality: GraphicsQuality): void {
+    if (this.graphicsQuality === quality) return;
+    this.graphicsQuality = quality;
+    saveGraphicsQuality(quality);
+
+    this.autoLowTimer = 0;
+    this.autoHighTimer = 0;
+    this.autoSampleTime = 0;
+    this.autoSampleFrames = 0;
+    this.autoCooldownTimer = 3.0;
+    if (quality === 'auto') {
+      this.autoMaxTier = 'high';
+      this.applyResolvedQuality(this.isSoftwareGl ? 'low' : 'medium');
+    } else {
+      this.applyResolvedQuality(this.isSoftwareGl ? 'low' : quality);
+    }
+  }
+
+  private updateAutoQuality(rawDt: number): void {
+    if (
+      this.graphicsQuality !== 'auto' ||
+      this.isSoftwareGl ||
+      rawDt > 0.25 ||
+      (this.phase !== 'playing' && this.phase !== 'title')
+    ) {
+      return;
+    }
+    if (this.autoCooldownTimer > 0) {
+      this.autoCooldownTimer -= rawDt;
+      this.autoSampleTime = 0;
+      this.autoSampleFrames = 0;
+      return;
+    }
+    this.autoSampleTime += rawDt;
+    this.autoSampleFrames++;
+    if (this.autoSampleTime < 1.0) return;
+
+    const avgFps = this.autoSampleFrames / this.autoSampleTime;
+    const winSec = this.autoSampleTime;
+    this.autoSampleTime = 0;
+    this.autoSampleFrames = 0;
+
+    if (avgFps < 36) {
+      this.autoLowTimer += winSec;
+      this.autoHighTimer = 0;
+      if (this.autoLowTimer >= 2.5) {
+        this.autoLowTimer = 0;
+        if (this.resolvedQuality === 'high') {
+          this.autoMaxTier = 'medium';
+          this.autoCooldownTimer = 14;
+          this.applyResolvedQuality('medium');
+        } else if (this.resolvedQuality === 'medium') {
+          this.autoMaxTier = 'low';
+          this.autoCooldownTimer = 14;
+          this.applyResolvedQuality('low');
+        }
+      }
+    } else if (avgFps >= 57) {
+      this.autoHighTimer += winSec;
+      this.autoLowTimer = 0;
+      if (this.autoHighTimer >= 8.0) {
+        this.autoHighTimer = 0;
+        if (this.resolvedQuality === 'low' && this.autoMaxTier !== 'low') {
+          this.autoCooldownTimer = 20;
+          this.applyResolvedQuality('medium');
+        } else if (this.resolvedQuality === 'medium' && this.autoMaxTier === 'high') {
+          this.autoCooldownTimer = 20;
+          this.applyResolvedQuality('high');
+        }
+      }
+    } else {
+      // Stable band (36-56 FPS): decay timers slowly so borderline frames never oscillate
+      this.autoLowTimer = Math.max(0, this.autoLowTimer - winSec * 0.5);
+      this.autoHighTimer = 0;
     }
   }
 
@@ -744,7 +964,10 @@ export class SpaceShooterEngine {
       this.composer.setPixelRatio(targetPr);
       this.composer.setSize(w, h);
     }
-    if (this.bloomPass) this.bloomPass.resolution.set(w, h);
+    if (this.bloomPass) {
+      const [bw, bh] = this.getBloomResolution(w, h);
+      this.bloomPass.resolution.set(bw, bh);
+    }
   };
 
   private bindEvents(): void {
@@ -855,7 +1078,7 @@ export class SpaceShooterEngine {
     disposeObjectTree(this.playerRig.group);
     this.playerRig = createPlayerShip(this.jetId, this.skinId, this.trailId);
     this.playerRig.group.position.copy(pos);
-    applyPbrShadowFlags(this.playerRig.group, this.graphicsQuality === 'high' && !this.isSoftwareGl, true);
+    applyPbrShadowFlags(this.playerRig.group, this.resolvedQuality === 'high' && !this.isSoftwareGl, true);
     this.scene.add(this.playerRig.group);
   }
 
@@ -1085,7 +1308,7 @@ export class SpaceShooterEngine {
     label.position.set(0, 1.85, 0);
     partnerRig.group.add(label);
     this.scene.add(partnerRig.group);
-    applyPbrShadowFlags(partnerRig.group, this.graphicsQuality === 'high' && !this.isSoftwareGl, true);
+    applyPbrShadowFlags(partnerRig.group, this.resolvedQuality === 'high' && !this.isSoftwareGl, true);
     this.coopPartnerRig = partnerRig;
     this.coopPartnerLabel = label;
 
@@ -1462,7 +1685,6 @@ export class SpaceShooterEngine {
     // Clear incoming enemy projectiles, bombs & area hazards cleanly, restore hull & shield on current level
     for (const b of this.enemyBolts) {
       b.active = false;
-      b.mesh.visible = false;
     }
     for (const bomb of this.enemyBombs) {
       this.scene.remove(bomb.mesh);
@@ -1519,11 +1741,9 @@ export class SpaceShooterEngine {
   private clearEntities(): void {
     for (const b of this.playerBolts) {
       b.active = false;
-      b.mesh.visible = false;
     }
     for (const b of this.enemyBolts) {
       b.active = false;
-      b.mesh.visible = false;
     }
     for (const bomb of this.enemyBombs) {
       this.scene.remove(bomb.mesh);
@@ -1717,8 +1937,8 @@ export class SpaceShooterEngine {
     rig.group.position.set(baseX, baseY + 3, -125);
     applyPbrShadowFlags(
       rig.group,
-      this.graphicsQuality === 'high' && !this.isSoftwareGl && kind === 'dreadnought',
-      this.graphicsQuality === 'high' && !this.isSoftwareGl
+      this.resolvedQuality === 'high' && !this.isSoftwareGl && kind === 'dreadnought',
+      this.resolvedQuality === 'high' && !this.isSoftwareGl
     );
     this.scene.add(rig.group);
 
@@ -1852,11 +2072,25 @@ export class SpaceShooterEngine {
 
     updateShipShaderTime(performance.now() * 0.001);
 
-    if (this.composer && this.graphicsQuality === 'high' && !this.isSoftwareGl) {
+    this.updateAutoQuality(rawDt);
+
+    this.syncBoltInstances();
+    this.renderer.info.reset();
+    if (this.composer && this.resolvedQuality !== 'low' && !this.isSoftwareGl) {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
     }
+    const perfLabel =
+      this.graphicsQuality === 'auto'
+        ? `AUTO:${this.resolvedQuality}`
+        : this.resolvedQuality;
+    this.perfOverlay.sample(
+      rawDt,
+      this.renderer.info.render.calls,
+      this.renderer.info.render.triangles,
+      perfLabel
+    );
 
     this.hudEmitAccum += dt;
     if (this.hudEmitAccum >= 0.05) {
@@ -1890,7 +2124,7 @@ export class SpaceShooterEngine {
     this.playerRig.leftFlame.scale.set(1, 1, flicker);
     this.playerRig.rightFlame.scale.set(1, 1, flicker);
 
-    if (this.lightRig.engineAccentLight.visible) {
+    if (this.lightRig.hasEngineLight) {
       this.lightRig.engineAccentLight.position.set(this.shipX, this.shipY + 0.15, 2.5);
       this.lightRig.engineAccentLight.color.setHex(this.getTrailHex());
       this.lightRig.engineAccentLight.intensity = 1.65 + Math.sin(elapsed * 20) * 0.2;
@@ -2507,7 +2741,7 @@ export class SpaceShooterEngine {
     const shakeY = (Math.cos(sT * 46.0) * 0.68 + (Math.random() - 0.5) * 0.32) * shakeAmt;
     const shakeRoll = Math.sin(sT * 37.0) * shakeAmt * 0.042;
 
-    if (this.lightRig.engineAccentLight.visible) {
+    if (this.lightRig.hasEngineLight) {
       this.lightRig.engineAccentLight.position.set(this.shipX, this.shipY + 0.1, this.shipZ + 2.4);
       this.lightRig.engineAccentLight.color.setHex(isAfterburnerNow ? 0xfbbf24 : this.getTrailHex());
       this.lightRig.engineAccentLight.intensity = isAfterburnerNow ? 3.2 : isOverdrive ? 2.5 : 1.75;
@@ -2606,7 +2840,6 @@ export class SpaceShooterEngine {
       const dSq = (b.x - this.shipX) ** 2 + (b.y - this.shipY) ** 2 + (b.z - this.shipZ) ** 2;
       if (dSq <= 34 * 34) {
         b.active = false;
-        b.mesh.visible = false;
       }
     }
 
@@ -2674,7 +2907,6 @@ export class SpaceShooterEngine {
       for (const b of this.enemyBolts) {
         if (b.active) {
           b.active = false;
-          b.mesh.visible = false;
         }
       }
       for (const bomb of this.enemyBombs) {
@@ -2749,7 +2981,6 @@ export class SpaceShooterEngine {
       for (const b of this.enemyBolts) {
         if (b.active) {
           b.active = false;
-          b.mesh.visible = false;
         }
       }
       for (const bomb of this.enemyBombs) {
@@ -2809,24 +3040,19 @@ export class SpaceShooterEngine {
     bolt.trailAccum = 0;
     bolt.colorHex = colorHex;
     bolt.visualOnly = visualOnly;
-    bolt.mesh.position.set(x, y, z);
     if (splash) {
-      // Plasma bolts stay compact and intense
-      bolt.mesh.scale.set(scaleMult * 1.35, scaleMult * 1.35, scaleMult * 0.42);
+      bolt.sx = scaleMult * 1.35;
+      bolt.sy = scaleMult * 1.35;
+      bolt.sz = scaleMult * 0.42;
     } else {
-      bolt.mesh.scale.set(scaleMult, scaleMult, scaleMult);
-    }
-    if (Math.abs(vx) > 0.2 || Math.abs(vy) > 0.2) {
-      _v2.set(x + vx, y + vy, z + vz);
-      bolt.mesh.lookAt(_v2);
-    } else {
-      bolt.mesh.rotation.set(0, 0, 0);
+      bolt.sx = scaleMult;
+      bolt.sy = scaleMult;
+      bolt.sz = scaleMult;
     }
     _boltColor.setHex(colorHex);
-    (bolt.mesh.material as THREE.MeshBasicMaterial).color.copy(_boltColor).lerp(_whiteColor, 0.62).multiplyScalar(1.38);
-    bolt.sheathMat.uniforms.uColor.value.copy(_boltColor);
-    bolt.sheathMat.uniforms.uOpacity.value = splash ? 0.88 : 0.72;
-    bolt.mesh.visible = true;
+    bolt.coreColor.copy(_boltColor).lerp(_whiteColor, 0.62).multiplyScalar(1.38);
+    bolt.sheathColor.copy(_boltColor);
+    bolt.sheathOpacity = splash ? 0.88 : 0.72;
     if (!visualOnly) {
       this.shotsFired++;
       if (this.coopActive) {
@@ -3031,17 +3257,7 @@ export class SpaceShooterEngine {
         e.rig.group.position.set(e.x, e.y, e.z);
         if (e.hitFlashTimer > 0) {
           e.hitFlashTimer -= realDt;
-          const flashOn = e.hitFlashTimer > 0;
-          e.rig.hitMeshes.forEach((m, idx) => {
-            const mat = m.material as THREE.MeshStandardMaterial;
-            if (flashOn) {
-              mat.emissive.setHex(0xffffff);
-              mat.emissiveIntensity = 1.8;
-            } else {
-              mat.emissive.copy(e.rig.baseEmissives[idx]);
-              mat.emissiveIntensity = e.rig.baseEmissiveIntensities[idx];
-            }
-          });
+          setEnemyHitFlash(e.rig, e.hitFlashTimer > 0);
         }
         continue;
       }
@@ -3062,17 +3278,7 @@ export class SpaceShooterEngine {
         }
         if (e.hitFlashTimer > 0) {
           e.hitFlashTimer -= realDt;
-          const flashOn = e.hitFlashTimer > 0;
-          e.rig.hitMeshes.forEach((m, idx) => {
-            const mat = m.material as THREE.MeshStandardMaterial;
-            if (flashOn) {
-              mat.emissive.setHex(0xffffff);
-              mat.emissiveIntensity = 1.8;
-            } else {
-              mat.emissive.copy(e.rig.baseEmissives[idx]);
-              mat.emissiveIntensity = e.rig.baseEmissiveIntensities[idx];
-            }
-          });
+          setEnemyHitFlash(e.rig, e.hitFlashTimer > 0);
         }
         if (afterburnerActive) {
           const dx = e.x - this.shipX;
@@ -3138,17 +3344,7 @@ export class SpaceShooterEngine {
 
       if (e.hitFlashTimer > 0) {
         e.hitFlashTimer -= realDt;
-        const flashOn = e.hitFlashTimer > 0;
-        e.rig.hitMeshes.forEach((m, idx) => {
-          const mat = m.material as THREE.MeshStandardMaterial;
-          if (flashOn) {
-            mat.emissive.setHex(0xffffff);
-            mat.emissiveIntensity = 1.8;
-          } else {
-            mat.emissive.copy(e.rig.baseEmissives[idx]);
-            mat.emissiveIntensity = e.rig.baseEmissiveIntensities[idx];
-          }
-        });
+        setEnemyHitFlash(e.rig, e.hitFlashTimer > 0);
       }
 
       // Afterburner Ram Collision: obliterates standard enemies & slams heavy damage into bosses!
@@ -3302,7 +3498,6 @@ export class SpaceShooterEngine {
     for (const b of this.enemyBolts) {
       if (b.active) {
         b.active = false;
-        b.mesh.visible = false;
       }
     }
     for (const bomb of this.enemyBombs) {
@@ -3350,7 +3545,6 @@ export class SpaceShooterEngine {
         for (const b of this.enemyBolts) {
           if (b.active) {
             b.active = false;
-            b.mesh.visible = false;
           }
         }
         if (activeBoss) {
@@ -3613,34 +3807,31 @@ export class SpaceShooterEngine {
     bolt.hp = pattern === 'tracking' ? 2 : 1;
     bolt.age = 0;
 
-    const mat = bolt.mesh.material as THREE.MeshBasicMaterial;
     if (pattern === 'spread') {
       _boltColor.setHex(0xff3355);
-      mat.color.copy(_boltColor).lerp(_whiteColor, 0.58).multiplyScalar(1.28);
-      bolt.sheathMat.uniforms.uColor.value.copy(_boltColor);
-      bolt.sheathMat.uniforms.uOpacity.value = 0.8;
-      bolt.mesh.scale.set(scale * 0.62, scale * 0.62, scale * 3.2);
+      bolt.coreColor.copy(_boltColor).lerp(_whiteColor, 0.58).multiplyScalar(1.28);
+      bolt.sheathColor.copy(_boltColor);
+      bolt.sheathOpacity = 0.8;
+      bolt.sx = scale * 0.62;
+      bolt.sy = scale * 0.62;
+      bolt.sz = scale * 3.2;
     } else if (pattern === 'tracking') {
       _boltColor.setHex(0xd946ef);
-      mat.color.copy(_boltColor).lerp(_whiteColor, 0.52).multiplyScalar(1.25);
-      bolt.sheathMat.uniforms.uColor.value.copy(_boltColor);
-      bolt.sheathMat.uniforms.uOpacity.value = 0.82;
-      bolt.mesh.scale.set(scale * 1.25, scale * 1.25, scale * 1.25);
+      bolt.coreColor.copy(_boltColor).lerp(_whiteColor, 0.52).multiplyScalar(1.25);
+      bolt.sheathColor.copy(_boltColor);
+      bolt.sheathOpacity = 0.82;
+      bolt.sx = scale * 1.25;
+      bolt.sy = scale * 1.25;
+      bolt.sz = scale * 1.25;
     } else {
       _boltColor.setHex(0xff9c24);
-      mat.color.copy(_boltColor).lerp(_whiteColor, 0.62).multiplyScalar(1.32);
-      bolt.sheathMat.uniforms.uColor.value.copy(_boltColor);
-      bolt.sheathMat.uniforms.uOpacity.value = 0.76;
-      bolt.mesh.scale.set(scale * 0.48, scale * 0.48, scale * 3.9);
+      bolt.coreColor.copy(_boltColor).lerp(_whiteColor, 0.62).multiplyScalar(1.32);
+      bolt.sheathColor.copy(_boltColor);
+      bolt.sheathOpacity = 0.76;
+      bolt.sx = scale * 0.48;
+      bolt.sy = scale * 0.48;
+      bolt.sz = scale * 3.9;
     }
-    bolt.mesh.position.set(sx, sy, sz);
-    if (pattern !== 'tracking' && (Math.abs(vx) > 0.2 || Math.abs(vy) > 0.2)) {
-      _v2.set(sx + vx, sy + vy, sz + vz);
-      bolt.mesh.lookAt(_v2);
-    } else {
-      bolt.mesh.rotation.set(0, 0, 0);
-    }
-    bolt.mesh.visible = true;
 
     if (this.coopActive && this.coopIsHost && !fromNetwork) {
       this.coopPendingEnemyBolts.push({
@@ -4071,15 +4262,9 @@ export class SpaceShooterEngine {
       b.x += b.vx * dt;
       b.y += b.vy * dt;
       b.z += b.vz * dt;
-      b.mesh.position.set(b.x, b.y, b.z);
-      if (b.homing && (Math.abs(b.vx) > 0.2 || Math.abs(b.vy) > 0.2)) {
-        _v2.set(b.x + b.vx, b.y + b.vy, b.z + b.vz);
-        b.mesh.lookAt(_v2);
-      }
 
       if (b.z < -135) {
         b.active = false;
-        b.mesh.visible = false;
         continue;
       }
 
@@ -4092,7 +4277,6 @@ export class SpaceShooterEngine {
         const dz = b.z - bomb.z;
         if (dx * dx + dy * dy + dz * dz <= 1.4 * 1.4) {
           b.active = false;
-          b.mesh.visible = false;
           this.shotsHit++;
           bomb.hp -= b.damage;
           this.spawnExplosion(bomb.x, bomb.y, bomb.z, 5, 0xfbbf24, 8);
@@ -4120,12 +4304,10 @@ export class SpaceShooterEngine {
         const dz = b.z - eb.z;
         if (dx * dx + dy * dy + dz * dz <= 1.25 * 1.25) {
           b.active = false;
-          b.mesh.visible = false;
           this.shotsHit++;
           eb.hp -= b.damage;
           if (eb.hp <= 0) {
             eb.active = false;
-            eb.mesh.visible = false;
             this.score += 75 * this.multiplier;
             this.spawnExplosion(eb.x, eb.y, eb.z, 8, 0xd946ef, 9);
             this.audio.playHitConfirm();
@@ -4145,7 +4327,6 @@ export class SpaceShooterEngine {
         const hitR = e.radius + 0.65;
         if (dx * dx + dy * dy + dz * dz <= hitR * hitR) {
           b.active = false;
-          b.mesh.visible = false;
           if (b.visualOnly) {
             this.spawnExplosion(b.x, b.y, b.z, 4, b.colorHex, 7);
             break;
@@ -4258,7 +4439,6 @@ export class SpaceShooterEngine {
       for (const eb of this.enemyBolts) {
         if (eb.active) {
           eb.active = false;
-          eb.mesh.visible = false;
         }
       }
       for (const bomb of this.enemyBombs) {
@@ -4321,19 +4501,19 @@ export class SpaceShooterEngine {
         b.vy = THREE.MathUtils.damp(b.vy, _v1.y, 1.45, dt);
         b.vz = THREE.MathUtils.damp(b.vz, _v1.z, 1.45, dt);
         const pulse = 1.18 + Math.sin(b.age * 14) * 0.16;
-        b.mesh.scale.setScalar(pulse);
+        b.sx = pulse;
+        b.sy = pulse;
+        b.sz = pulse;
       }
 
       b.x += b.vx * dt;
       b.y += b.vy * dt;
       b.z += b.vz * dt;
-      b.mesh.position.set(b.x, b.y, b.z);
 
       const outOfBoundsZ =
         b.vz < 0 ? b.z < this.shipZ - 20 : b.z > this.shipZ + 12;
       if (outOfBoundsZ || Math.abs(b.x) > 22 || Math.abs(b.y) > 16) {
         b.active = false;
-        b.mesh.visible = false;
         continue;
       }
 
@@ -4343,7 +4523,6 @@ export class SpaceShooterEngine {
         const hitRadius = b.pattern === 'tracking' ? 2.05 : 1.85;
         if (dx * dx + dy * dy <= hitRadius * hitRadius) {
           b.active = false;
-          b.mesh.visible = false;
           if (this.afterburnerActiveTimer > 0) {
             this.spawnExplosion(b.x, b.y, b.z, 5, 0x38bdf8, 7);
           } else if (this.invulnTimer <= 0) {
@@ -4604,17 +4783,7 @@ export class SpaceShooterEngine {
 
       if (e.hitFlashTimer > 0) {
         e.hitFlashTimer -= dt;
-        const flashOn = e.hitFlashTimer > 0;
-        e.rig.hitMeshes.forEach((m, idx) => {
-          const mat = m.material as THREE.MeshStandardMaterial;
-          if (flashOn) {
-            mat.emissive.setHex(0xffffff);
-            mat.emissiveIntensity = 1.8;
-          } else {
-            mat.emissive.copy(e.rig.baseEmissives[idx]);
-            mat.emissiveIntensity = e.rig.baseEmissiveIntensities[idx];
-          }
-        });
+        setEnemyHitFlash(e.rig, e.hitFlashTimer > 0);
       }
 
       const halo = e.rig.telegraphHalo;
@@ -4707,8 +4876,8 @@ export class SpaceShooterEngine {
         rig.group.position.set(se.x, se.y, se.z);
         applyPbrShadowFlags(
           rig.group,
-          this.graphicsQuality === 'high' && !this.isSoftwareGl && se.kind === 'dreadnought',
-          this.graphicsQuality === 'high' && !this.isSoftwareGl
+          this.resolvedQuality === 'high' && !this.isSoftwareGl && se.kind === 'dreadnought',
+          this.resolvedQuality === 'high' && !this.isSoftwareGl
         );
         this.scene.add(rig.group);
         this.enemies.push({
@@ -5117,6 +5286,7 @@ export class SpaceShooterEngine {
     this.effects.dispose();
     this.livingEnv.dispose();
     this.environment.dispose();
+    this.perfOverlay.dispose();
     this.envTexture?.dispose();
     this.envTexture = null;
     this.composer?.dispose();

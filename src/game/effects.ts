@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { GraphicsQuality } from './graphics';
+import type { ResolvedGraphicsQuality } from './graphics';
 
 const _v1 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
@@ -373,9 +373,70 @@ export function createLaserSheathMaterial(initialHex: number, axialPower = 1.6):
   });
 }
 
+/**
+ * Instanced variant of the feathered laser sheath shader so up to hundreds of
+ * player or enemy energy bolts render in a SINGLE draw call using instanceColor
+ * and an instanced float attribute `aOpacity`.
+ */
+export function createInstancedLaserSheathMaterial(axialPower = 1.6): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uAxialPower: { value: axialPower },
+    },
+    vertexShader: /* glsl */ `
+      attribute float aOpacity;
+      varying vec2 vUv;
+      varying vec3 vNormal;
+      varying vec3 vViewPos;
+      varying vec3 vColor;
+      varying float vOpacity;
+      void main() {
+        vUv = uv;
+        vOpacity = aOpacity;
+        #ifdef USE_INSTANCING_COLOR
+          vColor = instanceColor;
+        #else
+          vColor = vec3(1.0);
+        #endif
+        mat4 mMat = modelMatrix;
+        #ifdef USE_INSTANCING
+          mMat = mMat * instanceMatrix;
+        #endif
+        vec4 mvPos = viewMatrix * mMat * vec4(position, 1.0);
+        vViewPos = -mvPos.xyz;
+        vec3 worldN = mat3(mMat) * normal;
+        vNormal = normalize(mat3(viewMatrix) * worldN);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform float uAxialPower;
+      varying vec2 vUv;
+      varying vec3 vNormal;
+      varying vec3 vViewPos;
+      varying vec3 vColor;
+      varying float vOpacity;
+      void main() {
+        float ndv = abs(dot(normalize(vNormal), normalize(vViewPos)));
+        float radial = pow(ndv, 1.75);
+        float axial = sin(clamp(vUv.y, 0.0, 1.0) * 3.14159265);
+        axial = pow(max(axial, 0.0), uAxialPower);
+        float a = radial * axial * vOpacity;
+        if (a < 0.01) discard;
+        vec3 col = mix(vColor, vec3(1.0, 1.0, 1.0), radial * radial * 0.42);
+        gl_FragColor = vec4(col * 1.25, a);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.FrontSide,
+  });
+}
+
 export class CinematicEffectsSystem {
   private scene: THREE.Scene;
-  private quality: GraphicsQuality;
+  private quality: ResolvedGraphicsQuality;
 
   private fireTex: THREE.CanvasTexture;
   private smokeTex: THREE.CanvasTexture;
@@ -424,7 +485,7 @@ export class CinematicEffectsSystem {
   private readonly maxDebris = 90;
   private readonly maxShockwaves = 12;
 
-  constructor(scene: THREE.Scene, quality: GraphicsQuality) {
+  constructor(scene: THREE.Scene, quality: ResolvedGraphicsQuality) {
     this.scene = scene;
     this.quality = quality;
 
@@ -520,8 +581,10 @@ export class CinematicEffectsSystem {
 
     this.flashLight = new THREE.PointLight(0xffa44a, 0, 44, 1.8);
     this.flashLight.castShadow = false;
-    this.flashLight.visible = quality === 'high';
-    this.scene.add(this.flashLight);
+    this.flashLight.visible = true;
+    if (quality === 'high') {
+      this.scene.add(this.flashLight);
+    }
   }
 
   private initInstancedPool(
@@ -545,19 +608,19 @@ export class CinematicEffectsSystem {
     return mesh;
   }
 
-  public setQuality(quality: GraphicsQuality): void {
+  public setQuality(quality: ResolvedGraphicsQuality): void {
     this.quality = quality;
-    if (quality !== 'high') {
+    if (quality === 'high') {
+      if (!this.flashLight.parent) this.scene.add(this.flashLight);
+    } else {
       this.flashIntensity = 0;
       this.flashLight.intensity = 0;
-      this.flashLight.visible = false;
-    } else {
-      this.flashLight.visible = true;
+      if (this.flashLight.parent) this.scene.remove(this.flashLight);
     }
   }
 
   private densityScale(): number {
-    return this.quality === 'high' ? 1.0 : 0.48;
+    return this.quality === 'high' ? 1.0 : this.quality === 'medium' ? 0.72 : 0.45;
   }
 
   public spawnTrailPuff(

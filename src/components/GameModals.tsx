@@ -33,7 +33,7 @@ import {
   Monitor,
   SlidersHorizontal,
 } from 'lucide-react';
-import type { GraphicsQuality } from '../game/graphics';
+import { formatGraphicsQualityLabel, type GraphicsQuality } from '../game/graphics';
 import {
   ARENA_THEMES,
   CYBER_MODS,
@@ -1394,12 +1394,26 @@ export const GameModals: React.FC<GameModalsProps> = ({
               className={`px-3.5 py-2 bg-[#040b14]/90 border text-xs font-semibold uppercase tracking-wider rounded-sm flex items-center gap-1.5 ${
                 graphicsQuality === 'high'
                   ? 'border-emerald-400/55 text-emerald-200 hover:border-emerald-300'
+                  : graphicsQuality === 'auto'
+                  ? 'border-sky-400/55 text-sky-200 hover:border-sky-300'
+                  : graphicsQuality === 'medium'
+                  ? 'border-amber-400/55 text-amber-200 hover:border-amber-300'
                   : 'border-slate-600/80 text-slate-300 hover:border-slate-400'
               }`}
-              title="Toggle cinematic effects, bloom, and shadows"
+              title="Cycle graphics quality: Auto, High, Medium, Low"
             >
-              <SlidersHorizontal className={`w-3.5 h-3.5 ${graphicsQuality === 'high' ? 'text-emerald-300' : 'text-slate-400'}`} />
-              <span>GFX: {graphicsQuality === 'high' ? 'High' : 'Low'}</span>
+              <SlidersHorizontal
+                className={`w-3.5 h-3.5 ${
+                  graphicsQuality === 'high'
+                    ? 'text-emerald-300'
+                    : graphicsQuality === 'auto'
+                    ? 'text-sky-300'
+                    : graphicsQuality === 'medium'
+                    ? 'text-amber-300'
+                    : 'text-slate-400'
+                }`}
+              />
+              <span>GFX: {formatGraphicsQualityLabel(graphicsQuality)}</span>
             </button>
             <label className="px-2.5 py-1.5 bg-[#040b14]/90 border border-amber-400/50 text-amber-200 text-xs font-semibold uppercase tracking-wider rounded-sm flex items-center gap-1.5">
               <span className="text-[10px] text-amber-300/90">Test:</span>
@@ -1561,11 +1575,25 @@ export const GameModals: React.FC<GameModalsProps> = ({
               className={`w-full py-2.5 bg-[#040a12] border font-semibold text-xs tracking-[0.18em] uppercase rounded-sm flex items-center justify-center gap-2 ${
                 graphicsQuality === 'high'
                   ? 'border-emerald-400/60 text-emerald-200 hover:border-emerald-300'
+                  : graphicsQuality === 'auto'
+                  ? 'border-sky-400/60 text-sky-200 hover:border-sky-300'
+                  : graphicsQuality === 'medium'
+                  ? 'border-amber-400/60 text-amber-200 hover:border-amber-300'
                   : 'border-slate-600 text-slate-300 hover:border-slate-400'
               }`}
             >
-              <SlidersHorizontal className={`w-4 h-4 ${graphicsQuality === 'high' ? 'text-emerald-300' : 'text-slate-400'}`} />
-              <span>Graphics: {graphicsQuality === 'high' ? 'High' : 'Low'}</span>
+              <SlidersHorizontal
+                className={`w-4 h-4 ${
+                  graphicsQuality === 'high'
+                    ? 'text-emerald-300'
+                    : graphicsQuality === 'auto'
+                    ? 'text-sky-300'
+                    : graphicsQuality === 'medium'
+                    ? 'text-amber-300'
+                    : 'text-slate-400'
+                }`}
+              />
+              <span>Graphics: {formatGraphicsQualityLabel(graphicsQuality)}</span>
             </button>
 
             {!isCoopMatch && (

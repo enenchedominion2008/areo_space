@@ -17,7 +17,7 @@ import { GameModals, type ModalTab } from './components/GameModals';
 import { TutorialOverlay } from './components/TutorialOverlay';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { SpaceShooterEngine } from './game/engine';
-import { loadGraphicsQuality, type GraphicsQuality } from './game/graphics';
+import { cycleGraphicsQuality, loadGraphicsQuality, type GraphicsQuality } from './game/graphics';
 import type {
   CoopMatchEndPayload,
   OpenRoomListing,
@@ -556,7 +556,7 @@ export default function App() {
 
   const handleToggleGraphicsQuality = useCallback(() => {
     setGraphicsQuality((prev) => {
-      const next: GraphicsQuality = prev === 'high' ? 'low' : 'high';
+      const next = cycleGraphicsQuality(prev);
       engineRef.current?.setGraphicsQuality(next);
       return next;
     });

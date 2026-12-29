@@ -18,6 +18,7 @@ import {
   getTrimMetalTextures,
 } from './hullTextures';
 import { createEnergyShieldMaterial } from './shieldShader';
+import { mergeNormalizedGeometries } from './geometryMerge';
 
 export interface PlayerShipRig {
   group: THREE.Group;
@@ -39,11 +40,76 @@ export interface PlayerShipRig {
 export interface EnemyRig {
   group: THREE.Group;
   hitMeshes: THREE.Mesh[];
+  baseMaterials: THREE.Material[];
   coreMesh: THREE.Mesh;
   telegraphHalo: THREE.Mesh;
   baseEmissives: THREE.Color[];
   baseEmissiveIntensities: number[];
   baseScale: number;
+}
+
+const ENEMY_HIT_FLASH_MAT = new THREE.MeshStandardMaterial({
+  color: 0xffffff,
+  emissive: 0xffffff,
+  emissiveIntensity: 1.8,
+  roughness: 0.2,
+  metalness: 0.1,
+});
+ENEMY_HIT_FLASH_MAT.userData.shared = true;
+
+interface EnemyTemplatePart {
+  geometry: THREE.BufferGeometry;
+  material: THREE.Material;
+  isHitMesh: boolean;
+  isCore: boolean;
+  isTelegraph: boolean;
+  position?: THREE.Vector3;
+}
+
+const ENEMY_TEMPLATE_CACHE = new Map<string, EnemyTemplatePart[]>();
+
+export function setEnemyHitFlash(rig: EnemyRig, flashOn: boolean): void {
+  for (let i = 0; i < rig.hitMeshes.length; i++) {
+    const m = rig.hitMeshes[i];
+    const target = flashOn ? ENEMY_HIT_FLASH_MAT : rig.baseMaterials[i];
+    if (m.material !== target) {
+      m.material = target;
+    }
+  }
+}
+
+/**
+ * Merges static child meshes of a Group that share the exact same material instance,
+ * leaving excluded dynamic/animated objects untouched.
+ */
+function mergeStaticChildrenByMaterial(group: THREE.Group, exclude: Set<THREE.Object3D>): void {
+  group.updateMatrixWorld(true);
+  const buckets = new Map<THREE.Material, Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }>>();
+  const toRemove: THREE.Mesh[] = [];
+
+  for (const child of group.children) {
+    if (exclude.has(child)) continue;
+    if (!(child instanceof THREE.Mesh)) continue;
+    if (child.children.length > 0) continue;
+    if (Array.isArray(child.material)) continue;
+    const mat = child.material;
+    let list = buckets.get(mat);
+    if (!list) {
+      list = [];
+      buckets.set(mat, list);
+    }
+    list.push({ geometry: child.geometry, matrix: child.matrixWorld.clone() });
+    toRemove.push(child);
+  }
+
+  for (const m of toRemove) {
+    group.remove(m);
+  }
+  for (const [mat, parts] of buckets.entries()) {
+    const mergedGeo = mergeNormalizedGeometries(parts, true);
+    const mergedMesh = new THREE.Mesh(mergedGeo, mat);
+    group.add(mergedMesh);
+  }
 }
 
 function createCyberWingShape(span: number, length: number, sweep: number, notch = 0.25): THREE.Shape {
@@ -873,6 +939,23 @@ export function createPlayerShip(
   shieldBubble.visible = false;
   group.add(shieldBubble);
 
+  // Merge all static player hull/trim/cockpit/fin meshes sharing a material
+  // (keeps animated cannons, flames, trails, rings, boostAura, and shield separate).
+  const dynamicPlayerParts = new Set<THREE.Object3D>([
+    leftC.cannon,
+    rightC.cannon,
+    leftFlame,
+    rightFlame,
+    leftAfterburnerTrail,
+    rightAfterburnerTrail,
+    ramProw,
+    shieldBubble,
+    boostAura,
+  ]);
+  if (accentRing) dynamicPlayerParts.add(accentRing);
+  if (secondaryRing) dynamicPlayerParts.add(secondaryRing);
+  mergeStaticChildrenByMaterial(group, dynamicPlayerParts);
+
   return {
     group,
     leftCannon: leftC.cannon,
@@ -891,7 +974,156 @@ export function createPlayerShip(
   };
 }
 
+function instantiateEnemyFromTemplate(
+  parts: EnemyTemplatePart[],
+  baseScale: number
+): EnemyRig {
+  const group = new THREE.Group();
+  const hitMeshes: THREE.Mesh[] = [];
+  const baseMaterials: THREE.Material[] = [];
+  const baseEmissives: THREE.Color[] = [];
+  const baseEmissiveIntensities: number[] = [];
+  let coreMesh!: THREE.Mesh;
+  let telegraphHalo!: THREE.Mesh;
+
+  for (const part of parts) {
+    // Telegraph halo needs per-enemy opacity mutation, so clone only its tiny material
+    const mat = part.isTelegraph ? part.material.clone() : part.material;
+    const mesh = new THREE.Mesh(part.geometry, mat);
+    if (part.position) mesh.position.copy(part.position);
+    if (part.isTelegraph) {
+      mesh.visible = false;
+      telegraphHalo = mesh;
+    }
+    if (part.isCore) {
+      coreMesh = mesh;
+    }
+    if (part.isHitMesh) {
+      hitMeshes.push(mesh);
+      baseMaterials.push(mat);
+      const std = mat as THREE.MeshStandardMaterial;
+      baseEmissives.push(std.emissive ? std.emissive.clone() : new THREE.Color(0));
+      baseEmissiveIntensities.push(typeof std.emissiveIntensity === 'number' ? std.emissiveIntensity : 0);
+    }
+    group.add(mesh);
+  }
+
+  group.scale.setScalar(baseScale);
+  return {
+    group,
+    hitMeshes,
+    baseMaterials,
+    coreMesh,
+    telegraphHalo,
+    baseEmissives,
+    baseEmissiveIntensities,
+    baseScale,
+  };
+}
+
+function buildEnemyTemplate(raw: EnemyRig, cacheKey: string): EnemyTemplatePart[] {
+  raw.group.scale.setScalar(1);
+  raw.group.updateMatrixWorld(true);
+  const hitSet = new Set<THREE.Mesh>(raw.hitMeshes);
+  const buckets = new Map<
+    string,
+    { material: THREE.Material; isHitMesh: boolean; parts: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> }
+  >();
+  const matIds = new Map<THREE.Material, number>();
+  let nextMatId = 1;
+  const getMatId = (m: THREE.Material) => {
+    let id = matIds.get(m);
+    if (!id) {
+      id = nextMatId++;
+      matIds.set(m, id);
+    }
+    return id;
+  };
+
+  const parts: EnemyTemplatePart[] = [];
+  raw.group.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (obj === raw.telegraphHalo) {
+      const geo = obj.geometry.clone();
+      geo.userData.shared = true;
+      obj.material.userData.shared = true;
+      parts.push({
+        geometry: geo,
+        material: obj.material,
+        isHitMesh: false,
+        isCore: false,
+        isTelegraph: true,
+        position: obj.position.clone(),
+      });
+      return;
+    }
+    if (obj === raw.coreMesh) {
+      const geo = obj.geometry.clone();
+      geo.userData.shared = true;
+      obj.material.userData.shared = true;
+      parts.push({
+        geometry: geo,
+        material: obj.material,
+        isHitMesh: hitSet.has(obj),
+        isCore: true,
+        isTelegraph: false,
+        position: obj.position.clone(),
+      });
+      return;
+    }
+    const mat = obj.material as THREE.Material;
+    const isHitMesh = hitSet.has(obj);
+    const bKey = `${getMatId(mat)}_${isHitMesh ? 1 : 0}`;
+    let bucket = buckets.get(bKey);
+    if (!bucket) {
+      mat.userData.shared = true;
+      bucket = { material: mat, isHitMesh, parts: [] };
+      buckets.set(bKey, bucket);
+    }
+    bucket.parts.push({ geometry: obj.geometry, matrix: obj.matrixWorld.clone() });
+  });
+
+  for (const bucket of buckets.values()) {
+    const mergedGeo = mergeNormalizedGeometries(bucket.parts, true);
+    mergedGeo.userData.shared = true;
+    parts.push({
+      geometry: mergedGeo,
+      material: bucket.material,
+      isHitMesh: bucket.isHitMesh,
+      isCore: false,
+      isTelegraph: false,
+    });
+  }
+
+  ENEMY_TEMPLATE_CACHE.set(cacheKey, parts);
+  return parts;
+}
+
 export function createEnemyModel(kind: EnemyKind, levelSeed = 1): EnemyRig {
+  const baseScale =
+    kind === 'golden_drone'
+      ? 1.18
+      : kind === 'scout'
+      ? 1.28
+      : kind === 'bomber'
+      ? 1.24
+      : kind === 'gunship'
+      ? 1.22
+      : 1.12 + Math.min(0.32, (levelSeed - 1) * 0.016);
+
+  const cacheKey =
+    kind === 'dreadnought' ? (levelSeed >= 13 ? 'dreadnought_elite' : 'dreadnought') : kind;
+  const cached = ENEMY_TEMPLATE_CACHE.get(cacheKey);
+  if (cached) {
+    return instantiateEnemyFromTemplate(cached, baseScale);
+  }
+
+  const raw = buildRawEnemyModel(kind, levelSeed);
+  const template = buildEnemyTemplate(raw, cacheKey);
+  return instantiateEnemyFromTemplate(template, baseScale);
+}
+
+function buildRawEnemyModel(kind: EnemyKind, levelSeed = 1): EnemyRig {
   const group = new THREE.Group();
   const hitMeshes: THREE.Mesh[] = [];
   const baseEmissives: THREE.Color[] = [];
@@ -960,66 +1192,60 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
   const armorEmissiveHex =
     kind === 'bomber' ? 0x450e1c : kind === 'gunship' ? 0x3d1907 : kind === 'dreadnought' ? 0x221c18 : 0x3f1b06;
 
-  const primaryArmorMat = () =>
-    attachEnemyRim(
-      new THREE.MeshStandardMaterial({
-        color: armorHex,
-        map: enemyTex.map,
-        bumpMap: enemyTex.bumpMap,
-        bumpScale: 0.055,
-        roughnessMap: enemyTex.roughnessMap,
-        metalness: 0.68,
-        roughness: 0.58,
-        envMapIntensity: 1.4,
-        emissive: armorEmissiveHex,
-        emissiveIntensity: 0.22,
-      }),
-      2.15
-    );
-
-  const contrastSteelMat = () =>
-    attachEnemyRim(
-      new THREE.MeshStandardMaterial({
-        color: 0x8996a6,
-        map: trimTex.map,
-        bumpMap: trimTex.bumpMap,
-        bumpScale: 0.036,
-        roughnessMap: trimTex.roughnessMap,
-        metalness: 0.84,
-        roughness: 0.44,
-        envMapIntensity: 1.5,
-        emissive: 0x161c26,
-        emissiveIntensity: 0.16,
-      }),
-      2.35
-    );
-
-  const darkGunmetalMat = () =>
-    attachEnemyRim(
-      new THREE.MeshStandardMaterial({
-        color: 0x2a313c,
-        bumpMap: trimTex.bumpMap,
-        bumpScale: 0.03,
-        metalness: 0.8,
-        roughness: 0.42,
-        envMapIntensity: 1.25,
-        emissive: 0x120a08,
-        emissiveIntensity: 0.08,
-      }),
-      2.6
-    );
-
-  const enemyCanopyMat = () =>
-    new THREE.MeshPhysicalMaterial({
-      color: 0x120c0c,
-      metalness: 0.22,
-      roughness: 0.07,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.03,
-      envMapIntensity: 2.1,
-      emissive: kind === 'bomber' ? 0xff2e55 : 0xff5a1a,
-      emissiveIntensity: 0.52,
-    });
+  // Shared single material instances per role so merge+cache combines all parts into ~6-8 draw calls!
+  const sharedPrimaryArmorMat = attachEnemyRim(
+    new THREE.MeshStandardMaterial({
+      color: armorHex,
+      map: enemyTex.map,
+      bumpMap: enemyTex.bumpMap,
+      bumpScale: 0.055,
+      roughnessMap: enemyTex.roughnessMap,
+      metalness: 0.68,
+      roughness: 0.58,
+      envMapIntensity: 1.4,
+      emissive: armorEmissiveHex,
+      emissiveIntensity: 0.22,
+    }),
+    2.15
+  );
+  const sharedContrastSteelMat = attachEnemyRim(
+    new THREE.MeshStandardMaterial({
+      color: 0x8996a6,
+      map: trimTex.map,
+      bumpMap: trimTex.bumpMap,
+      bumpScale: 0.036,
+      roughnessMap: trimTex.roughnessMap,
+      metalness: 0.84,
+      roughness: 0.44,
+      envMapIntensity: 1.5,
+      emissive: 0x161c26,
+      emissiveIntensity: 0.16,
+    }),
+    2.35
+  );
+  const sharedDarkGunmetalMat = attachEnemyRim(
+    new THREE.MeshStandardMaterial({
+      color: 0x2a313c,
+      bumpMap: trimTex.bumpMap,
+      bumpScale: 0.03,
+      metalness: 0.8,
+      roughness: 0.42,
+      envMapIntensity: 1.25,
+      emissive: 0x120a08,
+      emissiveIntensity: 0.08,
+    }),
+    2.6
+  );
+  const sharedEnemyCanopyMat = new THREE.MeshPhysicalMaterial({
+    color: 0x120c0c,
+    metalness: 0.22,
+    roughness: 0.07,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.03,
+    envMapIntensity: 2.1,
+    emissive: kind === 'bomber' ? 0xff2e55 : 0xff5a1a,
+    emissiveIntensity: 0.52,
+  });
 
   const edgeAccentHex =
     kind === 'bomber'
@@ -1030,14 +1256,19 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
       ? 0xff6a1a
       : 0xff681a;
 
-  const edgeNeonMat = () =>
-    new THREE.MeshStandardMaterial({
-      color: 0xffd7ba,
-      emissive: edgeAccentHex,
-      emissiveIntensity: 1.45,
-      roughness: 0.18,
-      metalness: 0.15,
-    });
+  const sharedEdgeNeonMat = new THREE.MeshStandardMaterial({
+    color: 0xffd7ba,
+    emissive: edgeAccentHex,
+    emissiveIntensity: 1.45,
+    roughness: 0.18,
+    metalness: 0.15,
+  });
+
+  const primaryArmorMat = () => sharedPrimaryArmorMat;
+  const contrastSteelMat = () => sharedContrastSteelMat;
+  const darkGunmetalMat = () => sharedDarkGunmetalMat;
+  const enemyCanopyMat = () => sharedEnemyCanopyMat;
+  const edgeNeonMat = () => sharedEdgeNeonMat;
 
   const coreGlowMat = new THREE.MeshStandardMaterial({
     color: 0xfff3e0,
@@ -1047,52 +1278,50 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
     metalness: 0.08,
   });
 
-  // Soft additive red-orange engine/weapon glow disc (readable head-on and at long distance)
-  const addPortGlow = (x: number, y: number, z: number, radius: number, hex = 0xff4818, opacity = 0.72) => {
-    const glow = new THREE.Mesh(
-      new THREE.SphereGeometry(radius, 10, 10),
-      new THREE.MeshBasicMaterial({
-        color: hex,
-        transparent: true,
-        opacity,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      })
-    );
+  // Share thruster core, plume, and port glow materials within the enemy template
+  const sharedThrusterCoreMat = new THREE.MeshBasicMaterial({ color: 0xffcf99, side: THREE.DoubleSide });
+  const sharedPortGlowMat = new THREE.MeshBasicMaterial({
+    color: kind === 'golden_drone' ? 0x38bdf8 : 0xff4518,
+    transparent: true,
+    opacity: 0.62,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  });
+  const sharedPlumeMat = createExhaustPlumeMaterial(kind === 'golden_drone' ? 0x38bdf8 : 0xff4216, {
+    opacity: 0.94,
+    coreBoost: 1.65,
+    speed: 30.0,
+  });
+
+  const addPortGlow = (x: number, y: number, z: number, radius: number, _hex = 0xff4818, _opacity = 0.72) => {
+    const glow = new THREE.Mesh(new THREE.SphereGeometry(radius, 8, 8), sharedPortGlowMat);
     glow.position.set(x, y, z);
     group.add(glow);
     return glow;
   };
 
-  const addEnemyThruster = (x: number, y: number, z: number, radius: number, length: number, hex: number) => {
-    const thrusterHex = kind === 'golden_drone' ? hex : 0xff4216;
+  const addEnemyThruster = (x: number, y: number, z: number, radius: number, length: number, _hex: number) => {
     const bell = new THREE.Mesh(
-      new THREE.CylinderGeometry(radius * 0.88, radius * 1.18, radius * 1.45, 12),
-      darkGunmetalMat()
+      new THREE.CylinderGeometry(radius * 0.88, radius * 1.18, radius * 1.45, 10),
+      sharedDarkGunmetalMat
     );
     bell.rotation.x = Math.PI / 2;
     bell.position.set(x, y, z);
     group.add(bell);
 
-    const core = new THREE.Mesh(
-      new THREE.CircleGeometry(radius * 0.8, 12),
-      new THREE.MeshBasicMaterial({ color: 0xffcf99, side: THREE.DoubleSide })
-    );
+    const core = new THREE.Mesh(new THREE.CircleGeometry(radius * 0.8, 10), sharedThrusterCoreMat);
     core.position.set(x, y, z - radius * 0.74);
     group.add(core);
 
     const plumeGeo = new THREE.ConeGeometry(radius * 0.92, length * 1.28, 10, 1, true);
     plumeGeo.rotateX(-Math.PI / 2);
     plumeGeo.translate(0, 0, -length * 0.64);
-    const plume = new THREE.Mesh(
-      plumeGeo,
-      createExhaustPlumeMaterial(thrusterHex, { opacity: 0.94, coreBoost: 1.65, speed: 30.0 })
-    );
+    const plume = new THREE.Mesh(plumeGeo, sharedPlumeMat);
     plume.position.set(x, y, z - radius * 0.7);
     group.add(plume);
 
     // Subtle red-orange halo around engine housing so engines read even when angled toward player
-    addPortGlow(x, y, z - radius * 0.28, radius * 1.45, thrusterHex, 0.56);
+    addPortGlow(x, y, z - radius * 0.28, radius * 1.45, 0xff4216, 0.56);
   };
 
   const makeTelegraphHalo = (radius: number, zPos: number): THREE.Mesh => {
@@ -1158,7 +1387,7 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
     group.add(glowRing);
 
     for (const side of [-1, 1]) {
-      const wing = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.16, 0.86), goldHullMat.clone());
+      const wing = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.16, 0.86), goldHullMat);
       wing.position.set(side * 1.4, 0, -0.15);
       wing.rotation.z = side * 0.28;
       registerHit(wing);
@@ -1181,7 +1410,7 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
     const telegraphHalo = makeTelegraphHalo(1.65, 1.25);
     const baseScale = 1.18;
     group.scale.setScalar(baseScale);
-    return { group, hitMeshes, coreMesh: core, telegraphHalo, baseEmissives, baseEmissiveIntensities, baseScale };
+    return { group, hitMeshes, baseMaterials: [], coreMesh: core, telegraphHalo, baseEmissives, baseEmissiveIntensities, baseScale };
   }
 
   if (kind === 'scout') {
@@ -1239,7 +1468,7 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
       addPortGlow(side * 1.0, -0.02, 0.86, 0.18, 0xff4818, 0.78);
     }
 
-    const core = new THREE.Mesh(new THREE.SphereGeometry(0.26, 12, 12), coreGlowMat.clone());
+    const core = new THREE.Mesh(new THREE.SphereGeometry(0.26, 12, 12), coreGlowMat);
     core.position.set(0, 0.06, 1.02);
     registerHit(core);
     group.add(core);
@@ -1248,7 +1477,7 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
     const telegraphHalo = makeTelegraphHalo(1.35, 1.1);
     const baseScale = 1.28;
     group.scale.setScalar(baseScale);
-    return { group, hitMeshes, coreMesh: core, telegraphHalo, baseEmissives, baseEmissiveIntensities, baseScale };
+    return { group, hitMeshes, baseMaterials: [], coreMesh: core, telegraphHalo, baseEmissives, baseEmissiveIntensities, baseScale };
   }
 
   if (kind === 'bomber') {
@@ -1303,7 +1532,7 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
       addPortGlow(side * 1.62, -0.24, 1.46, 0.34, 0xff4218, 0.72);
     }
 
-    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.56, 0), coreGlowMat.clone());
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.56, 0), coreGlowMat);
     core.position.set(0, -0.24, 1.28);
     registerHit(core);
     group.add(core);
@@ -1312,7 +1541,7 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
     const telegraphHalo = makeTelegraphHalo(1.85, 1.45);
     const baseScale = 1.24;
     group.scale.setScalar(baseScale);
-    return { group, hitMeshes, coreMesh: core, telegraphHalo, baseEmissives, baseEmissiveIntensities, baseScale };
+    return { group, hitMeshes, baseMaterials: [], coreMesh: core, telegraphHalo, baseEmissives, baseEmissiveIntensities, baseScale };
   }
 
   if (kind === 'gunship') {
@@ -1357,7 +1586,7 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
       registerHit(barrel);
       group.add(barrel);
 
-      const cannonTip = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 10), coreGlowMat.clone());
+      const cannonTip = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 10), coreGlowMat);
       cannonTip.position.set(side * 1.85, 0, 2.15);
       registerHit(cannonTip);
       group.add(cannonTip);
@@ -1366,7 +1595,7 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
       addEnemyThruster(side * 0.95, 0, -1.35, 0.28, 1.5, 0xff4518);
     }
 
-    const core = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.38, 16), coreGlowMat.clone());
+    const core = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.38, 16), coreGlowMat);
     core.rotation.x = Math.PI / 2;
     core.position.set(0, 0.08, 1.26);
     registerHit(core);
@@ -1376,7 +1605,7 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
     const telegraphHalo = makeTelegraphHalo(1.75, 1.5);
     const baseScale = 1.22;
     group.scale.setScalar(baseScale);
-    return { group, hitMeshes, coreMesh: core, telegraphHalo, baseEmissives, baseEmissiveIntensities, baseScale };
+    return { group, hitMeshes, baseMaterials: [], coreMesh: core, telegraphHalo, baseEmissives, baseEmissiveIntensities, baseScale };
   }
 
   // Dreadnought Boss: heavy battleship-class riveted metal hull with superstructure decks, turrets & quad bells
@@ -1445,7 +1674,7 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
     registerHit(battery);
     group.add(battery);
 
-    const emitter = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 12), coreGlowMat.clone());
+    const emitter = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 12), coreGlowMat);
     emitter.position.set(side * 4.45, -0.1, 2.12);
     registerHit(emitter);
     group.add(emitter);
@@ -1461,7 +1690,7 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
     addEnemyThruster(side * 2.85, 0.0, -1.55, 0.34, 1.75, 0xff3b18);
   }
 
-  const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.96, 1), coreGlowMat.clone());
+  const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.96, 1), coreGlowMat);
   core.position.set(0, 0.05, 3.12);
   registerHit(core);
   group.add(core);
@@ -1469,7 +1698,7 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
 
   const telegraphHalo = makeTelegraphHalo(3.2, 3.3);
   group.scale.setScalar(scaleFactor);
-  return { group, hitMeshes, coreMesh: core, telegraphHalo, baseEmissives, baseEmissiveIntensities, baseScale: scaleFactor };
+  return { group, hitMeshes, baseMaterials: [], coreMesh: core, telegraphHalo, baseEmissives, baseEmissiveIntensities, baseScale: scaleFactor };
 }
 
 export function createBombMesh(kind: BombKind): THREE.Group {
@@ -1777,14 +2006,20 @@ export function createCallsignSprite(label: string, color = '#38bdf8'): THREE.Sp
 export function disposeObjectTree(root: THREE.Object3D): void {
   root.traverse((obj) => {
     if (obj instanceof THREE.Sprite) {
-      obj.material.map?.dispose();
-      obj.material.dispose();
+      if (!obj.material.userData?.shared) {
+        obj.material.map?.dispose();
+        obj.material.dispose();
+      }
     } else if (obj instanceof THREE.Mesh || obj instanceof THREE.Line || obj instanceof THREE.Points) {
-      obj.geometry?.dispose();
+      if (obj.geometry && !obj.geometry.userData?.shared) {
+        obj.geometry.dispose();
+      }
       const mat = obj.material;
       if (Array.isArray(mat)) {
-        mat.forEach((m) => m.dispose());
-      } else if (mat) {
+        mat.forEach((m) => {
+          if (m && !m.userData?.shared) m.dispose();
+        });
+      } else if (mat && !mat.userData?.shared) {
         mat.dispose();
       }
     }

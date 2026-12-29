@@ -11,16 +11,23 @@ import {
   createTrenchWallTextures,
   type EnvPbrSet,
 } from './envTextures';
+import { mergeLineGeometries, mergeNormalizedGeometries } from './geometryMerge';
+import type { ResolvedGraphicsQuality } from './graphics';
 
-interface CanyonBlock {
-  mesh: THREE.Group;
+interface InstancedRingEntry {
+  variant: 0 | 1;
+  index: number;
   z: number;
+  y?: number;
 }
 
 interface CelestialMaterialEntry {
   mat: THREE.Material & { opacity: number; transparent: boolean };
   baseOpacity: number;
 }
+
+const _tmpMat4 = new THREE.Matrix4();
+const _tmpScale = new THREE.Vector3(1, 1, 1);
 
 const _c1 = new THREE.Color();
 const _c2 = new THREE.Color();
@@ -43,7 +50,7 @@ export class CyberTrenchEnvironment {
   private cityFacadeTexture: THREE.CanvasTexture;
   private starTexture: THREE.CanvasTexture;
 
-  // Floor & trench rails (fade out cleanly in 'waves' and 'void' modes)
+  // Floor & trench rails (merged to 2 draw calls)
   private floorBaseMesh: THREE.Mesh;
   private floorGridMesh: THREE.Mesh;
   private floorRailMeshes: THREE.Mesh[] = [];
@@ -53,25 +60,31 @@ export class CyberTrenchEnvironment {
   private floorConduitMat: THREE.MeshBasicMaterial;
   private floorAlpha = 1;
 
-  // Mode 1: Detailed Industrial Metal Trench Structures
+  // Mode 1: Detailed Industrial Metal Trench Structures (merged + instanced by material/variant)
   private structureGroup = new THREE.Group();
   private structureSolidMat: THREE.MeshStandardMaterial;
   private structurePipeMat: THREE.MeshStandardMaterial;
   private structureTrimMat: THREE.MeshStandardMaterial;
   private structureWireMat: THREE.LineBasicMaterial;
   private structureNeonMat: THREE.MeshBasicMaterial;
-  private canyonBlocks: CanyonBlock[] = [];
+  private structureCoreMeshes: THREE.InstancedMesh[] = [];
+  private structureDetailMeshes: THREE.InstancedMesh[] = []; // pipes, collars, vent grilles (Med + High)
+  private structureSpireMeshes: THREE.InstancedMesh[] = []; // outer towers, braces, masts (High only)
+  private canyonEntries: InstancedRingEntry[] = [];
   private structureAlpha = 1;
 
-  // Mode 2: Towering Cyberpunk Megacity Skyscrapers & Skyways
+  // Mode 2: Towering Cyberpunk Megacity Skyscrapers (merged + instanced by material/variant)
   private cityGroup = new THREE.Group();
   private cityBuildingMat: THREE.MeshStandardMaterial;
   private cityWireMat: THREE.LineBasicMaterial;
   private cityNeonMat: THREE.MeshBasicMaterial;
-  private cityBlocks: CanyonBlock[] = [];
+  private cityFgMeshes: THREE.InstancedMesh[] = [];
+  private cityBgMeshes: THREE.InstancedMesh[] = []; // secondary deep skyline towers (High only)
+  private cityEdgeLines: Array<{ line: THREE.LineSegments; z: number }> = []; // wireframe rims (High only)
+  private cityEntries: InstancedRingEntry[] = [];
   private cityAlpha = 0;
 
-  // Mode 3: Animated 3D Cyber-Waves floor + sculpted flanking wave-crest ridges
+  // Mode 3: Animated 3D Cyber-Waves floor + instanced flanking wave-crest ridges
   private waveGroup = new THREE.Group();
   private waveGeo: THREE.PlaneGeometry;
   private waveSurfaceMat: THREE.MeshStandardMaterial;
@@ -79,19 +92,26 @@ export class CyberTrenchEnvironment {
   private waveCrestSolidMat: THREE.MeshStandardMaterial;
   private waveCrestWireMat: THREE.LineBasicMaterial;
   private waveCrestNeonMat: THREE.MeshBasicMaterial;
-  private waveCrestBlocks: CanyonBlock[] = [];
+  private waveCrestMeshes: THREE.InstancedMesh[] = [];
+  private waveEdgeLines: Array<{ line: THREE.LineSegments; z: number }> = [];
+  private waveEntries: InstancedRingEntry[] = [];
   private waveAlpha = 0;
   private wavePhase = 0;
+  private waveNormalTick = 0;
 
-  private tunnelArches: THREE.Mesh[] = [];
+  private tunnelArchMesh!: THREE.InstancedMesh;
+  private tunnelArchZs: number[] = [];
   private tunnelArchMat: THREE.MeshStandardMaterial;
   private stars: THREE.Points;
   private farStars: THREE.Points;
+  private readonly nearStarTotal = 1400;
+  private readonly farStarTotal = 950;
   private nebulaMat: THREE.ShaderMaterial;
   private tunnelOpacity = 0;
   private bossBlend = 0;
   private chaseDim = 0;
   private targetThemeId: ArenaThemeId = 'emerald_trench';
+  private quality: ResolvedGraphicsQuality = 'medium';
 
   // Celestial Skyscape Groups per Arena with smooth alpha + horizon transitions
   private celestialGroups: Record<ArenaThemeId, THREE.Group>;
@@ -174,24 +194,28 @@ export class CyberTrenchEnvironment {
       transparent: true,
       opacity: 0.42,
     });
+    // Merged rails/pipes/conduits -> 2 draw calls total instead of 6
+    const railParts: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
+    const conduitParts: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
     for (const xPos of [-13.5, 13.5]) {
       const sign = Math.sign(xPos);
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.34, 320), this.railMat);
-      rail.position.set(xPos, -7.67, -65);
-      this.group.add(rail);
-      this.floorRailMeshes.push(rail);
+      const mRail = new THREE.Matrix4().makeTranslation(xPos, -7.67, -65);
+      railParts.push({ geometry: new THREE.BoxGeometry(0.55, 0.34, 320), matrix: mRail });
 
-      const sidePipe = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 320, 10), this.railMat);
-      sidePipe.rotation.x = Math.PI / 2;
-      sidePipe.position.set(xPos + sign * 1.15, -7.45, -65);
-      this.group.add(sidePipe);
-      this.floorRailMeshes.push(sidePipe);
+      const mPipe = new THREE.Matrix4().compose(
+        new THREE.Vector3(xPos + sign * 1.15, -7.45, -65),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2, 0, 0)),
+        new THREE.Vector3(1, 1, 1)
+      );
+      railParts.push({ geometry: new THREE.CylinderGeometry(0.28, 0.28, 320, 10), matrix: mPipe });
 
-      const outerConduit = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 320), this.floorConduitMat);
-      outerConduit.position.set(xPos - sign * 0.28, -7.48, -65);
-      this.group.add(outerConduit);
-      this.floorRailMeshes.push(outerConduit);
+      const mCond = new THREE.Matrix4().makeTranslation(xPos - sign * 0.28, -7.48, -65);
+      conduitParts.push({ geometry: new THREE.BoxGeometry(0.08, 0.08, 320), matrix: mCond });
     }
+    const mergedRailMesh = new THREE.Mesh(mergeNormalizedGeometries(railParts), this.railMat);
+    const mergedConduitMesh = new THREE.Mesh(mergeNormalizedGeometries(conduitParts), this.floorConduitMat);
+    this.group.add(mergedRailMesh, mergedConduitMesh);
+    this.floorRailMeshes.push(mergedRailMesh, mergedConduitMesh);
 
     // ─── Mode 1: Detailed Industrial Metal Trench Structures ─────────────────────
     this.structureSolidMat = new THREE.MeshStandardMaterial({
@@ -236,19 +260,46 @@ export class CyberTrenchEnvironment {
       opacity: 0.56,
     });
 
+    // Build 2 merged variants (even/odd) split into core wall (all tiers),
+    // inner pipes/vents (Med+High), and outer superstructure spires (High only).
+    const variantCounts: [number, number] = [0, 0];
     for (let i = 0; i < this.blockPairs; i++) {
-      const z = 66 - i * this.blockSpacing;
-      const cluster = this.createCanyonPair(
-        this.structureSolidMat,
-        this.structurePipeMat,
-        this.structureTrimMat,
-        this.structureNeonMat,
-        i
-      );
-      cluster.position.z = z;
-      this.structureGroup.add(cluster);
-      this.canyonBlocks.push({ mesh: cluster, z });
+      const variant = (i % 2) as 0 | 1;
+      const idx = variantCounts[variant]++;
+      this.canyonEntries.push({ variant, index: idx, z: 66 - i * this.blockSpacing });
     }
+    for (const variant of [0, 1] as const) {
+      const count = variantCounts[variant];
+      const parts = this.buildCanyonVariantGeometries(variant);
+      const coreSolidIM = new THREE.InstancedMesh(parts.coreSolid, this.structureSolidMat, count);
+      const coreTrimIM = new THREE.InstancedMesh(parts.coreTrim, this.structureTrimMat, count);
+      const coreMarkerIM = new THREE.InstancedMesh(parts.coreMarker, this.structureNeonMat, count);
+      const detailPipeIM = new THREE.InstancedMesh(parts.detailPipe, this.structurePipeMat, count);
+      const detailTrimIM = new THREE.InstancedMesh(parts.detailTrim, this.structureTrimMat, count);
+      const spireSolidIM = new THREE.InstancedMesh(parts.spireSolid, this.structureSolidMat, count);
+      const spireTrimIM = new THREE.InstancedMesh(parts.spireTrim, this.structureTrimMat, count);
+      const spirePipeIM = new THREE.InstancedMesh(parts.spirePipe, this.structurePipeMat, count);
+      const spireMarkerIM = new THREE.InstancedMesh(parts.spireMarker, this.structureNeonMat, count);
+
+      for (const im of [
+        coreSolidIM,
+        coreTrimIM,
+        coreMarkerIM,
+        detailPipeIM,
+        detailTrimIM,
+        spireSolidIM,
+        spireTrimIM,
+        spirePipeIM,
+        spireMarkerIM,
+      ]) {
+        im.frustumCulled = false;
+        this.structureGroup.add(im);
+      }
+      this.structureCoreMeshes.push(coreSolidIM, coreTrimIM, coreMarkerIM);
+      this.structureDetailMeshes.push(detailPipeIM, detailTrimIM);
+      this.structureSpireMeshes.push(spireSolidIM, spireTrimIM, spirePipeIM, spireMarkerIM);
+    }
+    this.syncCanyonInstances();
     this.group.add(this.structureGroup);
 
     // ─── Mode 2: Towering Cyberpunk Megacity Skyscrapers ─────────────────────────
@@ -276,13 +327,38 @@ export class CyberTrenchEnvironment {
       opacity: 0,
     });
 
+    // Build 2 merged city variants split into foreground towers (all tiers),
+    // background skyline towers (High only), and merged wireframe rims (High only).
+    const cityCounts: [number, number] = [0, 0];
+    for (let i = 0; i < this.blockPairs; i++) {
+      const variant = (i % 2) as 0 | 1;
+      const idx = cityCounts[variant]++;
+      this.cityEntries.push({ variant, index: idx, z: 66 - i * this.blockSpacing });
+    }
+    const cityEdgeGeos: THREE.BufferGeometry[] = [];
+    for (const variant of [0, 1] as const) {
+      const count = cityCounts[variant];
+      const parts = this.buildCityVariantGeometries(variant);
+      cityEdgeGeos.push(parts.edges);
+      const fgBldIM = new THREE.InstancedMesh(parts.fgBuilding, this.cityBuildingMat, count);
+      const fgNeonIM = new THREE.InstancedMesh(parts.fgNeon, this.cityNeonMat, count);
+      const bgBldIM = new THREE.InstancedMesh(parts.bgBuilding, this.cityBuildingMat, count);
+      const bgNeonIM = new THREE.InstancedMesh(parts.bgNeon, this.cityNeonMat, count);
+      for (const im of [fgBldIM, fgNeonIM, bgBldIM, bgNeonIM]) {
+        im.frustumCulled = false;
+        this.cityGroup.add(im);
+      }
+      this.cityFgMeshes.push(fgBldIM, fgNeonIM);
+      this.cityBgMeshes.push(bgBldIM, bgNeonIM);
+    }
     for (let i = 0; i < this.blockPairs; i++) {
       const z = 66 - i * this.blockSpacing;
-      const cluster = this.createCityPair(this.cityBuildingMat, this.cityWireMat, this.cityNeonMat, i);
-      cluster.position.z = z;
-      this.cityGroup.add(cluster);
-      this.cityBlocks.push({ mesh: cluster, z });
+      const line = new THREE.LineSegments(cityEdgeGeos[i % 2], this.cityWireMat);
+      line.position.z = z;
+      this.cityGroup.add(line);
+      this.cityEdgeLines.push({ line, z });
     }
+    this.syncCityInstances();
     this.cityGroup.visible = false;
     this.group.add(this.cityGroup);
 
@@ -340,22 +416,36 @@ export class CyberTrenchEnvironment {
       opacity: 0,
     });
 
+    const waveCounts: [number, number] = [0, 0];
+    for (let i = 0; i < this.blockPairs; i++) {
+      const variant = (i % 2) as 0 | 1;
+      const idx = waveCounts[variant]++;
+      this.waveEntries.push({ variant, index: idx, z: 66 - i * this.blockSpacing, y: 0 });
+    }
+    const waveEdgeGeos: THREE.BufferGeometry[] = [];
+    for (const variant of [0, 1] as const) {
+      const count = waveCounts[variant];
+      const parts = this.buildWaveVariantGeometries(variant);
+      waveEdgeGeos.push(parts.edges);
+      const solidIM = new THREE.InstancedMesh(parts.solid, this.waveCrestSolidMat, count);
+      const neonIM = new THREE.InstancedMesh(parts.neon, this.waveCrestNeonMat, count);
+      solidIM.frustumCulled = false;
+      neonIM.frustumCulled = false;
+      this.waveGroup.add(solidIM, neonIM);
+      this.waveCrestMeshes.push(solidIM, neonIM);
+    }
     for (let i = 0; i < this.blockPairs; i++) {
       const z = 66 - i * this.blockSpacing;
-      const cluster = this.createWaveCrestPair(
-        this.waveCrestSolidMat,
-        this.waveCrestWireMat,
-        this.waveCrestNeonMat,
-        i
-      );
-      cluster.position.z = z;
-      this.waveGroup.add(cluster);
-      this.waveCrestBlocks.push({ mesh: cluster, z });
+      const line = new THREE.LineSegments(waveEdgeGeos[i % 2], this.waveCrestWireMat);
+      line.position.z = z;
+      this.waveGroup.add(line);
+      this.waveEdgeLines.push({ line, z });
     }
+    this.syncWaveInstances();
     this.waveGroup.visible = false;
     this.group.add(this.waveGroup);
 
-    // ─── Machined Industrial Steel Tunnel Rib Arches (no wireframe!) ─────────────
+    // ─── Machined Industrial Steel Tunnel Rib Arches (1 InstancedMesh = 1 draw call!) ─
     this.tunnelArchMat = new THREE.MeshStandardMaterial({
       color: 0x3b4554,
       metalness: 0.85,
@@ -365,12 +455,17 @@ export class CyberTrenchEnvironment {
       opacity: 0,
     });
     const archGeo = new THREE.TorusGeometry(16.8, 0.42, 6, 26, Math.PI);
+    this.tunnelArchMesh = new THREE.InstancedMesh(archGeo, this.tunnelArchMat, this.blockPairs);
+    this.tunnelArchMesh.frustumCulled = false;
     for (let i = 0; i < this.blockPairs; i++) {
-      const arch = new THREE.Mesh(archGeo, this.tunnelArchMat);
-      arch.position.set(0, -1.5, 64 - i * this.blockSpacing);
-      this.group.add(arch);
-      this.tunnelArches.push(arch);
+      const az = 64 - i * this.blockSpacing;
+      this.tunnelArchZs.push(az);
+      _tmpMat4.makeTranslation(0, -1.5, az);
+      this.tunnelArchMesh.setMatrixAt(i, _tmpMat4);
     }
+    this.tunnelArchMesh.instanceMatrix.needsUpdate = true;
+    this.tunnelArchMesh.visible = false;
+    this.group.add(this.tunnelArchMesh);
 
     // Build all 15 Celestial Skyscapes
     this.celestialGroups = {
@@ -632,21 +727,33 @@ export class CyberTrenchEnvironment {
     g.add(innerRing);
     this.animatedBodies.push({ obj: innerRing, speedY: -0.1, speedZ: 0.08 });
 
-    // Distant Holographic Cyber-Skyline Silhouettes
+    // Distant Holographic Cyber-Skyline Silhouettes (merged to 3 draw calls instead of 22!)
     const towerMat = new THREE.MeshBasicMaterial({ color: 0x16092e, transparent: true, opacity: 0.92, fog: false });
     const beaconPink = new THREE.MeshBasicMaterial({ color: 0xff2e93, transparent: true, opacity: 0.85, fog: false });
     const beaconCyan = new THREE.MeshBasicMaterial({ color: 0x22d3ee, transparent: true, opacity: 0.85, fog: false });
+    const towerParts: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
+    const pinkParts: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
+    const cyanParts: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
 
     for (let i = -5; i <= 5; i++) {
       const h = 24 + ((Math.abs(i) * 11 + 7) % 28);
-      const tower = new THREE.Mesh(new THREE.BoxGeometry(6.5, h, 6.5), towerMat);
-      tower.position.set(i * 11, -8 + h * 0.5, -138 - (Math.abs(i) % 2) * 14);
-      g.add(tower);
-
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(6.8, 0.7, 6.8), i % 2 === 0 ? beaconPink : beaconCyan);
-      cap.position.set(tower.position.x, tower.position.y + h * 0.5, tower.position.z);
-      g.add(cap);
+      const tx = i * 11;
+      const ty = -8 + h * 0.5;
+      const tz = -138 - (Math.abs(i) % 2) * 14;
+      towerParts.push({
+        geometry: new THREE.BoxGeometry(6.5, h, 6.5),
+        matrix: new THREE.Matrix4().makeTranslation(tx, ty, tz),
+      });
+      const capPart = {
+        geometry: new THREE.BoxGeometry(6.8, 0.7, 6.8),
+        matrix: new THREE.Matrix4().makeTranslation(tx, ty + h * 0.5, tz),
+      };
+      if (i % 2 === 0) pinkParts.push(capPart);
+      else cyanParts.push(capPart);
     }
+    g.add(new THREE.Mesh(mergeNormalizedGeometries(towerParts), towerMat));
+    g.add(new THREE.Mesh(mergeNormalizedGeometries(pinkParts), beaconPink));
+    g.add(new THREE.Mesh(mergeNormalizedGeometries(cyanParts), beaconCyan));
 
     const skyGlow = this.createGlowSprite('#ff2e93', 105, 0.55);
     skyGlow.position.set(0, 22, -155);
@@ -1102,13 +1209,16 @@ export class CyberTrenchEnvironment {
     innerSun.position.set(0, 20, -157);
     g.add(innerSun);
 
-    // Horizon Scan Cutout Bars across lower half of Synthwave Sun
+    // Horizon Scan Cutout Bars merged into 1 draw call
     const barMat = new THREE.MeshBasicMaterial({ color: 0x130318, transparent: true, opacity: 0.96, fog: false });
+    const barParts: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
     for (let b = 0; b < 5; b++) {
-      const bar = new THREE.Mesh(new THREE.BoxGeometry(64, 1.2 + b * 0.35, 0.5), barMat);
-      bar.position.set(0, 4 + b * 3.8, -156);
-      g.add(bar);
+      barParts.push({
+        geometry: new THREE.BoxGeometry(64, 1.2 + b * 0.35, 0.5),
+        matrix: new THREE.Matrix4().makeTranslation(0, 4 + b * 3.8, -156),
+      });
     }
+    g.add(new THREE.Mesh(mergeNormalizedGeometries(barParts), barMat));
 
     // Floating Neon Synthwave Pyramid Monoliths
     const pyMat = new THREE.MeshBasicMaterial({
@@ -1209,6 +1319,74 @@ export class CyberTrenchEnvironment {
 
   public setTheme(themeId: ArenaThemeId): void {
     this.targetThemeId = themeId;
+  }
+
+  public setQuality(q: ResolvedGraphicsQuality): void {
+    this.quality = q;
+    const isHigh = q === 'high';
+    const isLow = q === 'low';
+
+    // Structure detail tiers: Low = clean core walls, Med = + pipes/vents, High = + outer spires
+    for (const im of this.structureDetailMeshes) im.visible = !isLow;
+    for (const im of this.structureSpireMeshes) im.visible = isHigh;
+
+    // City detail tiers: Low/Med = foreground skyline only, High = + secondary deep towers & wireframe rims
+    for (const im of this.cityBgMeshes) im.visible = isHigh;
+    for (const e of this.cityEdgeLines) e.line.visible = isHigh;
+
+    // Wave detail tiers: hide crisp wireframe edges on Low/Med
+    for (const e of this.waveEdgeLines) e.line.visible = isHigh;
+
+    // Starfield draw counts
+    this.stars.geometry.setDrawRange(0, isHigh ? this.nearStarTotal : isLow ? 460 : 780);
+    this.farStars.visible = !isLow;
+    if (!isLow) {
+      this.farStars.geometry.setDrawRange(0, isHigh ? this.farStarTotal : 450);
+    }
+  }
+
+  private syncCanyonInstances(): void {
+    for (const e of this.canyonEntries) {
+      _tmpMat4.makeTranslation(0, 0, e.z);
+      const base3 = e.variant * 3;
+      const base2 = e.variant * 2;
+      const base4 = e.variant * 4;
+      this.structureCoreMeshes[base3].setMatrixAt(e.index, _tmpMat4);
+      this.structureCoreMeshes[base3 + 1].setMatrixAt(e.index, _tmpMat4);
+      this.structureCoreMeshes[base3 + 2].setMatrixAt(e.index, _tmpMat4);
+      this.structureDetailMeshes[base2].setMatrixAt(e.index, _tmpMat4);
+      this.structureDetailMeshes[base2 + 1].setMatrixAt(e.index, _tmpMat4);
+      this.structureSpireMeshes[base4].setMatrixAt(e.index, _tmpMat4);
+      this.structureSpireMeshes[base4 + 1].setMatrixAt(e.index, _tmpMat4);
+      this.structureSpireMeshes[base4 + 2].setMatrixAt(e.index, _tmpMat4);
+      this.structureSpireMeshes[base4 + 3].setMatrixAt(e.index, _tmpMat4);
+    }
+    for (const im of this.structureCoreMeshes) im.instanceMatrix.needsUpdate = true;
+    for (const im of this.structureDetailMeshes) im.instanceMatrix.needsUpdate = true;
+    for (const im of this.structureSpireMeshes) im.instanceMatrix.needsUpdate = true;
+  }
+
+  private syncCityInstances(): void {
+    for (const e of this.cityEntries) {
+      _tmpMat4.makeTranslation(0, 0, e.z);
+      const b = e.variant * 2;
+      this.cityFgMeshes[b].setMatrixAt(e.index, _tmpMat4);
+      this.cityFgMeshes[b + 1].setMatrixAt(e.index, _tmpMat4);
+      this.cityBgMeshes[b].setMatrixAt(e.index, _tmpMat4);
+      this.cityBgMeshes[b + 1].setMatrixAt(e.index, _tmpMat4);
+    }
+    for (const im of this.cityFgMeshes) im.instanceMatrix.needsUpdate = true;
+    for (const im of this.cityBgMeshes) im.instanceMatrix.needsUpdate = true;
+  }
+
+  private syncWaveInstances(): void {
+    for (const e of this.waveEntries) {
+      _tmpMat4.makeTranslation(0, e.y ?? 0, e.z);
+      const b = e.variant * 2;
+      this.waveCrestMeshes[b].setMatrixAt(e.index, _tmpMat4);
+      this.waveCrestMeshes[b + 1].setMatrixAt(e.index, _tmpMat4);
+    }
+    for (const im of this.waveCrestMeshes) im.instanceMatrix.needsUpdate = true;
   }
 
   private createGridMaskTexture(
@@ -1312,256 +1490,255 @@ export class CyberTrenchEnvironment {
     return tex;
   }
 
-  private createCanyonPair(
-    solidMat: THREE.Material,
-    pipeMat: THREE.Material,
-    trimMat: THREE.Material,
-    markerMat: THREE.MeshBasicMaterial,
-    seed: number
-  ): THREE.Group {
-    const pair = new THREE.Group();
+  private buildCanyonVariantGeometries(seed: number) {
     const bayLen = this.blockSpacing - 0.5;
+    const coreSolid: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
+    const coreTrim: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
+    const coreMarker: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
+    const detailPipe: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
+    const detailTrim: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
+    const spireSolid: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
+    const spireTrim: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
+    const spirePipe: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
+    const spireMarker: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
+
+    const mRotX90 = new THREE.Quaternion().setFromEuler(new THREE.Euler(Math.PI / 2, 0, 0));
 
     for (const side of [-1, 1]) {
       const h1 = 6.5 + ((seed * 7 + (side > 0 ? 3 : 1)) % 7);
       const w1 = 8.4 + ((seed * 3) % 4);
       const innerFaceX = side * 16.5;
+      const wallX = side * (16.5 + w1 * 0.5);
 
-      // Primary heavy armored metal trench wall block (textured with panels, louvers & tiny lit windows)
-      const geo1 = new THREE.BoxGeometry(w1, h1, bayLen);
-      const block1 = new THREE.Mesh(geo1, solidMat);
-      block1.position.set(side * (16.5 + w1 * 0.5), -7.8 + h1 * 0.5, 0);
-      pair.add(block1);
-
-      // Sloped upper chamfered parapet cap along trench rim
-      const cap = new THREE.Mesh(new THREE.BoxGeometry(w1 + 0.5, 0.55, bayLen), trimMat);
-      cap.position.set(block1.position.x - side * 0.15, -7.8 + h1 + 0.2, 0);
-      pair.add(cap);
-
-      // Structural vertical I-beam buttress ribs framing every bay
+      coreSolid.push({
+        geometry: new THREE.BoxGeometry(w1, h1, bayLen),
+        matrix: new THREE.Matrix4().makeTranslation(wallX, -7.8 + h1 * 0.5, 0),
+      });
+      coreTrim.push({
+        geometry: new THREE.BoxGeometry(w1 + 0.5, 0.55, bayLen),
+        matrix: new THREE.Matrix4().makeTranslation(wallX - side * 0.15, -7.8 + h1 + 0.2, 0),
+      });
       for (const rz of [-bayLen * 0.42, 0, bayLen * 0.42]) {
-        const rib = new THREE.Mesh(new THREE.BoxGeometry(0.9, h1 + 0.3, 0.85), trimMat);
-        rib.position.set(innerFaceX - side * 0.22, -7.8 + h1 * 0.5, rz);
-        pair.add(rib);
+        coreTrim.push({
+          geometry: new THREE.BoxGeometry(0.9, h1 + 0.3, 0.85),
+          matrix: new THREE.Matrix4().makeTranslation(innerFaceX - side * 0.22, -7.8 + h1 * 0.5, rz),
+        });
       }
-
-      // Twin horizontal pressurized coolant pipes running along inner trench wall with clamp collars
-      const pipeY1 = -5.6;
-      const pipeY2 = -4.25;
-      for (const [py, pr] of [
-        [pipeY1, 0.34],
-        [pipeY2, 0.22],
-      ]) {
-        const pipe = new THREE.Mesh(new THREE.CylinderGeometry(pr, pr, bayLen + 0.3, 10), pipeMat);
-        pipe.rotation.x = Math.PI / 2;
-        pipe.position.set(innerFaceX - side * 0.62, py, 0);
-        pair.add(pipe);
-
-        for (const cz of [-5.2, 5.2]) {
-          const collar = new THREE.Mesh(new THREE.TorusGeometry(pr + 0.06, 0.06, 6, 10), trimMat);
-          collar.position.set(innerFaceX - side * 0.62, py, cz);
-          pair.add(collar);
-        }
-      }
-
-      // Recessed exhaust vent grille housing on alternating bays
-      if ((seed + (side > 0 ? 1 : 0)) % 2 === 1) {
-        const ventFrame = new THREE.Mesh(new THREE.BoxGeometry(0.45, 2.2, 4.4), trimMat);
-        ventFrame.position.set(innerFaceX - side * 0.08, -7.8 + h1 * 0.68, 0);
-        pair.add(ventFrame);
-
-        for (let lv = -2; lv <= 2; lv++) {
-          const slat = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.14, 3.9), pipeMat);
-          slat.position.set(innerFaceX - side * 0.16, -7.8 + h1 * 0.68 + lv * 0.38, 0);
-          slat.rotation.z = side * 0.35;
-          pair.add(slat);
-        }
-      }
-
-      // Subtle pinprick runway marker lights along upper trench ledge (no neon wireframe walls)
       for (const mz of [-4.5, 4.5]) {
-        const marker = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, 1.35), markerMat);
-        marker.position.set(innerFaceX - side * 0.34, -7.8 + h1 + 0.02, mz);
-        pair.add(marker);
+        coreMarker.push({
+          geometry: new THREE.BoxGeometry(0.14, 0.12, 1.35),
+          matrix: new THREE.Matrix4().makeTranslation(innerFaceX - side * 0.34, -7.8 + h1 + 0.02, mz),
+        });
       }
 
-      // Secondary outer industrial superstructure tower with vents, steel trusses & comms mast
+      // Secondary inner details (pipes, collars, exhaust vent grilles -> Med + High)
+      for (const [py, pr] of [
+        [-5.6, 0.34],
+        [-4.25, 0.22],
+      ]) {
+        detailPipe.push({
+          geometry: new THREE.CylinderGeometry(pr, pr, bayLen + 0.3, 10),
+          matrix: new THREE.Matrix4().compose(
+            new THREE.Vector3(innerFaceX - side * 0.62, py, 0),
+            mRotX90,
+            _tmpScale
+          ),
+        });
+        for (const cz of [-5.2, 5.2]) {
+          detailTrim.push({
+            geometry: new THREE.TorusGeometry(pr + 0.06, 0.06, 6, 10),
+            matrix: new THREE.Matrix4().makeTranslation(innerFaceX - side * 0.62, py, cz),
+          });
+        }
+      }
+
+      if ((seed + (side > 0 ? 1 : 0)) % 2 === 1) {
+        detailTrim.push({
+          geometry: new THREE.BoxGeometry(0.45, 2.2, 4.4),
+          matrix: new THREE.Matrix4().makeTranslation(innerFaceX - side * 0.08, -7.8 + h1 * 0.68, 0),
+        });
+        const qSlat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, 0, side * 0.35));
+        for (let lv = -2; lv <= 2; lv++) {
+          detailPipe.push({
+            geometry: new THREE.BoxGeometry(0.55, 0.14, 3.9),
+            matrix: new THREE.Matrix4().compose(
+              new THREE.Vector3(innerFaceX - side * 0.16, -7.8 + h1 * 0.68 + lv * 0.38, 0),
+              qSlat,
+              _tmpScale
+            ),
+          });
+        }
+      }
+
+      // Outer industrial superstructure spires (High only)
       if ((seed + (side > 0 ? 1 : 0)) % 2 === 0) {
         const h2 = 13 + ((seed * 5) % 9);
-        const geo2 = new THREE.BoxGeometry(6.8, h2, 8.8);
-        const spire = new THREE.Mesh(geo2, solidMat);
-        spire.position.set(side * 25.5, -7.8 + h2 * 0.5, -2);
-        pair.add(spire);
-
-        // Stepped industrial roof cooling tower unit
-        const roofUnit = new THREE.Mesh(new THREE.BoxGeometry(4.4, 2.1, 5.2), trimMat);
-        roofUnit.position.set(spire.position.x, -7.8 + h2 + 1.0, -2);
-        pair.add(roofUnit);
-
-        // Vertical heavy steel structural corner braces
+        const sx = side * 25.5;
+        spireSolid.push({
+          geometry: new THREE.BoxGeometry(6.8, h2, 8.8),
+          matrix: new THREE.Matrix4().makeTranslation(sx, -7.8 + h2 * 0.5, -2),
+        });
+        spireTrim.push({
+          geometry: new THREE.BoxGeometry(4.4, 2.1, 5.2),
+          matrix: new THREE.Matrix4().makeTranslation(sx, -7.8 + h2 + 1.0, -2),
+        });
         for (const bz of [-4.3, 4.3]) {
-          const brace = new THREE.Mesh(new THREE.BoxGeometry(0.65, h2, 0.65), trimMat);
-          brace.position.set(spire.position.x - side * 3.25, -7.8 + h2 * 0.5, -2 + bz);
-          pair.add(brace);
+          spireTrim.push({
+            geometry: new THREE.BoxGeometry(0.65, h2, 0.65),
+            matrix: new THREE.Matrix4().makeTranslation(sx - side * 3.25, -7.8 + h2 * 0.5, -2 + bz),
+          });
         }
-
-        // Tall comms antenna mast & aviation strobe light
-        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.16, 4.8, 8), pipeMat);
-        mast.position.set(spire.position.x, -7.8 + h2 + 4.2, -2);
-        pair.add(mast);
-
-        const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.26, 8, 8), markerMat);
-        beacon.position.set(spire.position.x, -7.8 + h2 + 6.7, -2);
-        pair.add(beacon);
+        spirePipe.push({
+          geometry: new THREE.CylinderGeometry(0.08, 0.16, 4.8, 8),
+          matrix: new THREE.Matrix4().makeTranslation(sx, -7.8 + h2 + 4.2, -2),
+        });
+        spireMarker.push({
+          geometry: new THREE.SphereGeometry(0.26, 8, 8),
+          matrix: new THREE.Matrix4().makeTranslation(sx, -7.8 + h2 + 6.7, -2),
+        });
       }
     }
 
-    return pair;
+    return {
+      coreSolid: mergeNormalizedGeometries(coreSolid),
+      coreTrim: mergeNormalizedGeometries(coreTrim),
+      coreMarker: mergeNormalizedGeometries(coreMarker),
+      detailPipe: mergeNormalizedGeometries(detailPipe),
+      detailTrim: mergeNormalizedGeometries(detailTrim),
+      spireSolid: mergeNormalizedGeometries(spireSolid),
+      spireTrim: mergeNormalizedGeometries(spireTrim),
+      spirePipe: mergeNormalizedGeometries(spirePipe),
+      spireMarker: mergeNormalizedGeometries(spireMarker),
+    };
   }
 
-  private createCityPair(
-    buildingMat: THREE.Material,
-    wireMat: THREE.LineBasicMaterial,
-    neonMat: THREE.MeshBasicMaterial,
-    seed: number
-  ): THREE.Group {
-    const pair = new THREE.Group();
+  private buildCityVariantGeometries(seed: number) {
+    const fgBuilding: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
+    const fgNeon: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
+    const bgBuilding: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
+    const bgNeon: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
+    const edges: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
 
     for (const side of [-1, 1]) {
       const sideBias = side > 0 ? 5 : 2;
+      fgBuilding.push({
+        geometry: new THREE.BoxGeometry(4.2, 1.4, this.blockSpacing - 0.6),
+        matrix: new THREE.Matrix4().makeTranslation(side * 16.2, -7.1, 0),
+      });
+      fgNeon.push({
+        geometry: new THREE.BoxGeometry(0.22, 0.24, this.blockSpacing - 1.2),
+        matrix: new THREE.Matrix4().makeTranslation(side * 14.15, -6.25, 0),
+      });
 
-      // Elevated Cyber Skyway Highway Deck along city flank
-      const deck = new THREE.Mesh(new THREE.BoxGeometry(4.2, 1.4, this.blockSpacing - 0.6), buildingMat);
-      deck.position.set(side * 16.2, -7.1, 0);
-      pair.add(deck);
-
-      const deckRail = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.24, this.blockSpacing - 1.2), neonMat);
-      deckRail.position.set(side * 14.15, -6.25, 0);
-      pair.add(deckRail);
-
-      // Foreground Stepped Cyberpunk Skyscraper
       const w1 = 5.4 + ((seed * 3 + sideBias) % 3) * 0.9;
       const d1 = 7.6 + ((seed * 5 + sideBias) % 4) * 1.1;
       const h1 = 14 + ((seed * 7 + sideBias * 3) % 13);
       const x1 = side * (17.2 + w1 * 0.5);
+      const z1 = ((seed % 3) - 1) * 1.6;
       const geo1 = new THREE.BoxGeometry(w1, h1, d1);
-      const tower1 = new THREE.Mesh(geo1, buildingMat);
-      tower1.position.set(x1, -7.8 + h1 * 0.5, ((seed % 3) - 1) * 1.6);
-      pair.add(tower1);
+      const m1 = new THREE.Matrix4().makeTranslation(x1, -7.8 + h1 * 0.5, z1);
+      fgBuilding.push({ geometry: geo1, matrix: m1 });
+      edges.push({ geometry: new THREE.EdgesGeometry(geo1), matrix: m1 });
 
-      const edges1 = new THREE.LineSegments(new THREE.EdgesGeometry(geo1), wireMat);
-      edges1.position.copy(tower1.position);
-      pair.add(edges1);
+      fgNeon.push({
+        geometry: new THREE.BoxGeometry(0.22, h1 - 1.2, 0.24),
+        matrix: new THREE.Matrix4().makeTranslation(
+          x1 - side * (w1 * 0.5 + 0.04),
+          -7.8 + h1 * 0.5,
+          z1 + d1 * 0.42
+        ),
+      });
+      fgNeon.push({
+        geometry: new THREE.BoxGeometry(w1 + 0.24, 0.36, d1 + 0.24),
+        matrix: new THREE.Matrix4().makeTranslation(x1, -7.8 + h1 - 0.4, z1),
+      });
 
-      // Vertical Neon Corner Light Strip facing the flight trench
-      const vStrip = new THREE.Mesh(new THREE.BoxGeometry(0.22, h1 - 1.2, 0.24), neonMat);
-      vStrip.position.set(
-        x1 - side * (w1 * 0.5 + 0.04),
-        -7.8 + h1 * 0.5,
-        tower1.position.z + d1 * 0.42
-      );
-      pair.add(vStrip);
-
-      // Horizontal Hologram Crown / Billboard Rim
-      const crownTrim = new THREE.Mesh(new THREE.BoxGeometry(w1 + 0.24, 0.36, d1 + 0.24), neonMat);
-      crownTrim.position.set(x1, -7.8 + h1 - 0.4, tower1.position.z);
-      pair.add(crownTrim);
-
-      // Stepped Upper Penthouse Tier + Spire
       const hTop = 4.2 + ((seed * 3 + sideBias) % 5);
       const topGeo = new THREE.BoxGeometry(w1 * 0.66, hTop, d1 * 0.66);
-      const topTier = new THREE.Mesh(topGeo, buildingMat);
-      topTier.position.set(x1, -7.8 + h1 + hTop * 0.5, tower1.position.z);
-      pair.add(topTier);
-
-      const topEdges = new THREE.LineSegments(new THREE.EdgesGeometry(topGeo), wireMat);
-      topEdges.position.copy(topTier.position);
-      pair.add(topEdges);
+      const mTop = new THREE.Matrix4().makeTranslation(x1, -7.8 + h1 + hTop * 0.5, z1);
+      fgBuilding.push({ geometry: topGeo, matrix: mTop });
+      edges.push({ geometry: new THREE.EdgesGeometry(topGeo), matrix: mTop });
 
       if ((seed + (side > 0 ? 1 : 0)) % 2 === 0) {
-        const spire = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.18, 5.4, 6), buildingMat);
-        spire.position.set(x1, -7.8 + h1 + hTop + 2.7, tower1.position.z);
-        pair.add(spire);
-
-        const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.38, 8, 8), neonMat);
-        beacon.position.set(x1, -7.8 + h1 + hTop + 5.5, tower1.position.z);
-        pair.add(beacon);
+        fgBuilding.push({
+          geometry: new THREE.CylinderGeometry(0.08, 0.18, 5.4, 6),
+          matrix: new THREE.Matrix4().makeTranslation(x1, -7.8 + h1 + hTop + 2.7, z1),
+        });
+        fgNeon.push({
+          geometry: new THREE.SphereGeometry(0.38, 8, 8),
+          matrix: new THREE.Matrix4().makeTranslation(x1, -7.8 + h1 + hTop + 5.5, z1),
+        });
       }
 
-      // Secondary Deep Skyline Megatower behind foreground tower
+      // Secondary deep skyline megatower (High only)
       const w2 = 7.2 + ((seed + sideBias) % 3);
       const d2 = 9.5 + ((seed * 2) % 4);
       const h2 = 22 + ((seed * 11 + sideBias * 5) % 16);
       const x2 = side * (26.5 + w2 * 0.5);
+      const z2 = -3.5 + (seed % 2) * 5;
       const geo2 = new THREE.BoxGeometry(w2, h2, d2);
-      const bgTower = new THREE.Mesh(geo2, buildingMat);
-      bgTower.position.set(x2, -7.8 + h2 * 0.5, -3.5 + (seed % 2) * 5);
-      pair.add(bgTower);
-
-      const bgEdges = new THREE.LineSegments(new THREE.EdgesGeometry(geo2), wireMat);
-      bgEdges.position.copy(bgTower.position);
-      pair.add(bgEdges);
-
-      const skyBand = new THREE.Mesh(new THREE.BoxGeometry(w2 + 0.25, 0.45, d2 + 0.25), neonMat);
-      skyBand.position.set(x2, -7.8 + h2 * 0.72, bgTower.position.z);
-      pair.add(skyBand);
+      const m2 = new THREE.Matrix4().makeTranslation(x2, -7.8 + h2 * 0.5, z2);
+      bgBuilding.push({ geometry: geo2, matrix: m2 });
+      edges.push({ geometry: new THREE.EdgesGeometry(geo2), matrix: m2 });
+      bgNeon.push({
+        geometry: new THREE.BoxGeometry(w2 + 0.25, 0.45, d2 + 0.25),
+        matrix: new THREE.Matrix4().makeTranslation(x2, -7.8 + h2 * 0.72, z2),
+      });
     }
 
-    return pair;
+    return {
+      fgBuilding: mergeNormalizedGeometries(fgBuilding),
+      fgNeon: mergeNormalizedGeometries(fgNeon),
+      bgBuilding: mergeNormalizedGeometries(bgBuilding),
+      bgNeon: mergeNormalizedGeometries(bgNeon),
+      edges: mergeLineGeometries(edges),
+    };
   }
 
-  private createWaveCrestPair(
-    solidMat: THREE.Material,
-    wireMat: THREE.LineBasicMaterial,
-    neonMat: THREE.MeshBasicMaterial,
-    seed: number
-  ): THREE.Group {
-    const pair = new THREE.Group();
+  private buildWaveVariantGeometries(seed: number) {
+    const solid: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
+    const neon: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
+    const edges: Array<{ geometry: THREE.BufferGeometry; matrix: THREE.Matrix4 }> = [];
 
     for (const side of [-1, 1]) {
       const bias = side > 0 ? 3 : 1;
-      // Swept Prism Wave-Crest Fin curling slightly inward above the outer sea
       const h1 = 7.5 + ((seed * 5 + bias * 2) % 6);
       const crestGeo = new THREE.ConeGeometry(4.8, h1, 4);
-      const crest = new THREE.Mesh(crestGeo, solidMat);
-      crest.scale.set(0.85, 1, 1.85);
-      crest.position.set(side * 18.5, -6.5 + h1 * 0.35, 0);
-      crest.rotation.z = side * 0.36;
-      crest.rotation.y = Math.PI * 0.25;
-      pair.add(crest);
+      const m1 = new THREE.Matrix4().compose(
+        new THREE.Vector3(side * 18.5, -6.5 + h1 * 0.35, 0),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI * 0.25, side * 0.36)),
+        new THREE.Vector3(0.85, 1, 1.85)
+      );
+      solid.push({ geometry: crestGeo, matrix: m1 });
+      edges.push({ geometry: new THREE.EdgesGeometry(crestGeo), matrix: m1 });
 
-      const edges1 = new THREE.LineSegments(new THREE.EdgesGeometry(crestGeo), wireMat);
-      edges1.scale.copy(crest.scale);
-      edges1.position.copy(crest.position);
-      edges1.rotation.copy(crest.rotation);
-      pair.add(edges1);
+      neon.push({
+        geometry: new THREE.BoxGeometry(0.24, 0.24, this.blockSpacing * 0.78),
+        matrix: new THREE.Matrix4().compose(
+          new THREE.Vector3(side * (16.4 + (seed % 2) * 0.8), -3.8 + ((seed * 3 + bias) % 3) * 0.9, 0),
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(side * 0.08, 0, 0)),
+          _tmpScale
+        ),
+      });
 
-      // Glowing Energy Foam / Surge Crest Spine along the wave peak
-      const foam = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, this.blockSpacing * 0.78), neonMat);
-      foam.position.set(side * (16.4 + (seed % 2) * 0.8), -3.8 + ((seed * 3 + bias) % 3) * 0.9, 0);
-      foam.rotation.x = side * 0.08;
-      pair.add(foam);
-
-      // Secondary Outer Swell Ridge
       if ((seed + bias) % 2 === 0) {
         const h2 = 11 + ((seed * 7 + bias) % 7);
         const swellGeo = new THREE.ConeGeometry(6.2, h2, 4);
-        const swell = new THREE.Mesh(swellGeo, solidMat);
-        swell.scale.set(0.95, 1, 2.0);
-        swell.position.set(side * 27.5, -6.5 + h2 * 0.38, -2.5);
-        swell.rotation.z = side * 0.28;
-        swell.rotation.y = Math.PI * 0.25;
-        pair.add(swell);
-
-        const edges2 = new THREE.LineSegments(new THREE.EdgesGeometry(swellGeo), wireMat);
-        edges2.scale.copy(swell.scale);
-        edges2.position.copy(swell.position);
-        edges2.rotation.copy(swell.rotation);
-        pair.add(edges2);
+        const m2 = new THREE.Matrix4().compose(
+          new THREE.Vector3(side * 27.5, -6.5 + h2 * 0.38, -2.5),
+          new THREE.Quaternion().setFromEuler(new THREE.Euler(0, Math.PI * 0.25, side * 0.28)),
+          new THREE.Vector3(0.95, 1, 2.0)
+        );
+        solid.push({ geometry: swellGeo, matrix: m2 });
+        edges.push({ geometry: new THREE.EdgesGeometry(swellGeo), matrix: m2 });
       }
     }
 
-    return pair;
+    return {
+      solid: mergeNormalizedGeometries(solid),
+      neon: mergeNormalizedGeometries(neon),
+      edges: mergeLineGeometries(edges),
+    };
   }
 
   public update(
@@ -1713,7 +1890,7 @@ export class CyberTrenchEnvironment {
       this.waveCrestWireMat.opacity = 0.18 * this.waveAlpha * waveGlowMult;
       this.waveCrestNeonMat.opacity = 0.45 * this.waveAlpha * waveGlowMult;
 
-      // Deform wave terrain vertices smoothly (calmer trough under flight lane, surging swells on sides)
+      // Deform wave terrain vertices smoothly (skip expensive normal recompute on Low!)
       const wavePos = this.waveGeo.attributes.position as THREE.BufferAttribute;
       for (let i = 0; i < wavePos.count; i++) {
         const vx = wavePos.getX(i);
@@ -1730,7 +1907,10 @@ export class CyberTrenchEnvironment {
         wavePos.setZ(i, centerWave + flankWave + flank * 1.35);
       }
       wavePos.needsUpdate = true;
-      this.waveGeo.computeVertexNormals();
+      this.waveNormalTick++;
+      if (this.quality === 'high' || (this.quality === 'medium' && this.waveNormalTick % 2 === 0)) {
+        this.waveGeo.computeVertexNormals();
+      }
     }
 
     // Smooth cross-fade & horizon slide across Celestial Skyscapes
@@ -1776,23 +1956,36 @@ export class CyberTrenchEnvironment {
 
     const wrapLimit = 76;
     const totalDepth = this.blockPairs * this.blockSpacing;
-    for (const block of this.canyonBlocks) {
-      block.z += scrollSpeed * dt;
-      if (block.z > wrapLimit) block.z -= totalDepth;
-      block.mesh.position.z = block.z;
+    if (this.structureGroup.visible) {
+      for (const e of this.canyonEntries) {
+        e.z += scrollSpeed * dt;
+        if (e.z > wrapLimit) e.z -= totalDepth;
+      }
+      this.syncCanyonInstances();
     }
 
-    for (const block of this.cityBlocks) {
-      block.z += scrollSpeed * dt;
-      if (block.z > wrapLimit) block.z -= totalDepth;
-      block.mesh.position.z = block.z;
+    if (this.cityGroup.visible) {
+      for (let i = 0; i < this.cityEntries.length; i++) {
+        const e = this.cityEntries[i];
+        e.z += scrollSpeed * dt;
+        if (e.z > wrapLimit) e.z -= totalDepth;
+        this.cityEdgeLines[i].z = e.z;
+        this.cityEdgeLines[i].line.position.z = e.z;
+      }
+      this.syncCityInstances();
     }
 
-    for (const block of this.waveCrestBlocks) {
-      block.z += scrollSpeed * dt;
-      if (block.z > wrapLimit) block.z -= totalDepth;
-      block.mesh.position.z = block.z;
-      block.mesh.position.y = Math.sin(block.z * 0.09 + this.wavePhase) * 1.05;
+    if (this.waveGroup.visible) {
+      for (let i = 0; i < this.waveEntries.length; i++) {
+        const e = this.waveEntries[i];
+        e.z += scrollSpeed * dt;
+        if (e.z > wrapLimit) e.z -= totalDepth;
+        e.y = Math.sin(e.z * 0.09 + this.wavePhase) * 1.05;
+        this.waveEdgeLines[i].z = e.z;
+        this.waveEdgeLines[i].line.position.z = e.z;
+        this.waveEdgeLines[i].line.position.y = e.y;
+      }
+      this.syncWaveInstances();
     }
 
     const baseTunnelOpacity = theme.hasTunnel ? 0.88 : 0.0;
@@ -1800,18 +1993,23 @@ export class CyberTrenchEnvironment {
     this.tunnelOpacity = THREE.MathUtils.damp(this.tunnelOpacity, targetTunnelOpacity, 2.2, dt);
     this.tunnelArchMat.opacity = this.tunnelOpacity;
     this.tunnelArchMat.depthWrite = this.tunnelOpacity > 0.9;
-
-    for (const arch of this.tunnelArches) {
-      arch.position.z += scrollSpeed * dt;
-      if (arch.position.z > wrapLimit) {
-        arch.position.z -= totalDepth;
+    this.tunnelArchMesh.visible = this.tunnelOpacity > 0.02;
+    if (this.tunnelArchMesh.visible) {
+      for (let i = 0; i < this.tunnelArchZs.length; i++) {
+        let az = this.tunnelArchZs[i] + scrollSpeed * dt;
+        if (az > wrapLimit) az -= totalDepth;
+        this.tunnelArchZs[i] = az;
+        _tmpMat4.makeTranslation(0, -1.5, az);
+        this.tunnelArchMesh.setMatrixAt(i, _tmpMat4);
       }
-      arch.visible = this.tunnelOpacity > 0.02;
+      this.tunnelArchMesh.instanceMatrix.needsUpdate = true;
     }
 
     const posAttr = this.stars.geometry.attributes.position as THREE.BufferAttribute;
     const starSpeed = scrollSpeed * (0.72 + this.bossBlend * 0.25);
-    for (let i = 0; i < posAttr.count; i++) {
+    const activeNearCount = this.stars.geometry.drawRange.count;
+    const nearLimit = Math.min(posAttr.count, activeNearCount > 0 ? activeNearCount : posAttr.count);
+    for (let i = 0; i < nearLimit; i++) {
       let z = posAttr.getZ(i) + starSpeed * dt;
       if (z > 80) {
         z -= 270;
@@ -1820,16 +2018,20 @@ export class CyberTrenchEnvironment {
     }
     posAttr.needsUpdate = true;
 
-    const farAttr = this.farStars.geometry.attributes.position as THREE.BufferAttribute;
-    const farSpeed = scrollSpeed * 0.16;
-    for (let i = 0; i < farAttr.count; i++) {
-      let z = farAttr.getZ(i) + farSpeed * dt;
-      if (z > 80) {
-        z -= 270;
+    if (this.farStars.visible) {
+      const farAttr = this.farStars.geometry.attributes.position as THREE.BufferAttribute;
+      const farSpeed = scrollSpeed * 0.16;
+      const activeFarCount = this.farStars.geometry.drawRange.count;
+      const farLimit = Math.min(farAttr.count, activeFarCount > 0 ? activeFarCount : farAttr.count);
+      for (let i = 0; i < farLimit; i++) {
+        let z = farAttr.getZ(i) + farSpeed * dt;
+        if (z > 80) {
+          z -= 270;
+        }
+        farAttr.setZ(i, z);
       }
-      farAttr.setZ(i, z);
+      farAttr.needsUpdate = true;
     }
-    farAttr.needsUpdate = true;
   }
 
   public dispose(): void {
