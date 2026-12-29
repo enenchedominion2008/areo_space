@@ -7,5 +7,16 @@ services:
     dockerContext: .
     healthCheckPath: /api/health
     envVars:
+      - key: NODE_ENV
+        value: production
+      # NOTE: Render's free plan uses an ephemeral filesystem — /tmp is wiped on
+      # restarts, sleep, and redeploys. To persist player saves across deploys,
+      # switch to a paid plan with a Persistent Disk (mounted at /var/data) and
+      # set DB_PATH=/var/data/game_saves.db, or migrate saves to a managed DB.
       - key: DB_PATH
         value: /tmp/game_saves.db
+    # Example persistent disk config (requires a paid Render plan, e.g. starter):
+    # disk:
+    #   name: vanguard-saves
+    #   mountPath: /var/data
+    #   sizeGB: 1

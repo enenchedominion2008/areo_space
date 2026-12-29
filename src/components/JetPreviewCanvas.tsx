@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { createPlayerShip, disposeObjectTree, type PlayerShipRig } from '../game/models';
+import { updateShipShaderTime } from '../game/hullTextures';
 import { JET_SKINS, JETS, TRAIL_COLORS, type JetId, type JetSkinId, type TrailColorId } from '../game/types';
 
 interface JetPreviewCanvasProps {
@@ -208,6 +209,7 @@ export const JetPreviewCanvas: React.FC<JetPreviewCanvasProps> = ({
       const targetScale = baseScaleRef.current + Math.sin(anim.pulse * Math.PI) * 0.06;
       anim.scale = THREE.MathUtils.lerp(anim.scale, targetScale, dampFactor);
 
+      updateShipShaderTime(now * 0.001);
       const rig = rigRef.current;
       if (rig) {
         rig.group.position.set(anim.x, 0.24 + Math.sin(now * 0.0028) * 0.05, 0);

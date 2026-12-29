@@ -1,10 +1,16 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { AudioEngine } from './audio';
 import { CyberTrenchEnvironment } from './environment';
+import { LivingEnvironmentSet } from './envLiving';
+import { CinematicEffectsSystem, createLaserSheathMaterial } from './effects';
+import { loadGraphicsQuality, saveGraphicsQuality, type GraphicsQuality } from './graphics';
+import { applyPbrShadowFlags, createCinematicLightRig, createSpaceEnvironmentMap, type CinematicLightRig } from './lighting';
+import { updateShipShaderTime } from './hullTextures';
+import { triggerShieldRipple, updateShieldRipple } from './shieldShader';
 import {
   createAreaHazardVisuals,
   createBombMesh,
@@ -60,9 +66,10 @@ const _mat4 = new THREE.Matrix4();
 const _quat = new THREE.Quaternion();
 const _euler = new THREE.Euler();
 const _scale = new THREE.Vector3();
+const _boltColor = new THREE.Color();
 const _whiteColor = new THREE.Color(0xffffff);
-const _rimNormalColor = new THREE.Color(0xd946ef);
-const _rimBossColor = new THREE.Color(0xff4d2e);
+const _rimNormalColor = new THREE.Color(0x88c8ff);
+const _rimBossColor = new THREE.Color(0xff6a45);
 
 const AFTERBURNER_DURATION = 5.0;
 const AFTERBURNER_COOLDOWN = 14.0;
@@ -72,12 +79,14 @@ const SHIELD_PULSE_COOLDOWN = 12.0;
 const BOSS_CHASE_DURATION = 11.5;
 const BOSS_CHASE_ENTER_DURATION = 1.1;
 const BOSS_CHASE_EXIT_DURATION = 1.0;
-const FEVER_DURATION = 4.5;
+const FEVER_DURATION = 2.6;
+const FEVER_TRIGGER_MULTIPLIER = 6; // Starts at x1, so 5 consecutive kills reach x6
 const BOSS_SLOWMO_DURATION = 1.25;
 
 interface PlayerBolt {
   active: boolean;
   mesh: THREE.Mesh;
+  sheathMat: THREE.ShaderMaterial;
   x: number;
   y: number;
   z: number;
@@ -97,6 +106,7 @@ interface PlayerBolt {
 interface EnemyBolt {
   active: boolean;
   mesh: THREE.Mesh;
+  sheathMat: THREE.ShaderMaterial;
   x: number;
   y: number;
   z: number;
@@ -182,19 +192,6 @@ interface FragmentActor {
   age: number;
 }
 
-interface Particle {
-  active: boolean;
-  x: number;
-  y: number;
-  z: number;
-  vx: number;
-  vy: number;
-  vz: number;
-  life: number;
-  maxLife: number;
-  size: number;
-  color: THREE.Color;
-}
 
 export interface EngineCallbacks {
   onHudUpdate: (snapshot: HudSnapshot) => void;
@@ -231,13 +228,17 @@ export class SpaceShooterEngine {
   public readonly audio = new AudioEngine();
 
   private isSoftwareGl: boolean;
+  private graphicsQuality: GraphicsQuality;
   private renderer: THREE.WebGLRenderer;
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private scene: THREE.Scene;
+  private envTexture: THREE.Texture | null = null;
   private camera: THREE.PerspectiveCamera;
+  private lightRig!: CinematicLightRig;
   private rimLight!: THREE.DirectionalLight;
   private environment: CyberTrenchEnvironment;
+  private livingEnv: LivingEnvironmentSet;
   private playerRig: PlayerShipRig;
   private reticleGroup: THREE.Group;
   private empRingMesh: THREE.Mesh;
@@ -252,8 +253,7 @@ export class SpaceShooterEngine {
   private enemies: EnemyActor[] = [];
   private areaHazards: AreaHazard[] = [];
   private fragments: FragmentActor[] = [];
-  private particles: Particle[] = [];
-  private particleMesh: THREE.InstancedMesh;
+  private effects: CinematicEffectsSystem;
   private wingmanLeftMesh: THREE.Group | null = null;
   private wingmanRightMesh: THREE.Group | null = null;
 
@@ -363,6 +363,7 @@ export class SpaceShooterEngine {
   private playerHitFlashMax = 0.28;
   private lastHitHull = false;
   private cameraShake = 0;
+  private cameraShakeTime = 0;
   private bannerText: string | null = null;
   private bannerTimer = 0;
 
@@ -406,6 +407,7 @@ export class SpaceShooterEngine {
     this.highScore = initialHighScore;
     this.jetId = initialJet;
     this.isSoftwareGl = detectSoftwareGl();
+    this.graphicsQuality = loadGraphicsQuality();
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
@@ -413,8 +415,10 @@ export class SpaceShooterEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.12;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.enabled = this.graphicsQuality === 'high' && !this.isSoftwareGl;
+    this.renderer.setPixelRatio(this.getTargetPixelRatio());
     this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
@@ -422,34 +426,28 @@ export class SpaceShooterEngine {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x02060d);
-    this.scene.fog = new THREE.FogExp2(0x02060d, 0.0075);
+    this.scene.background = new THREE.Color(0x030712);
+    this.scene.fog = new THREE.FogExp2(0x030712, 0.0088);
 
     const aspect = (container.clientWidth || window.innerWidth) / (container.clientHeight || window.innerHeight);
-    this.camera = new THREE.PerspectiveCamera(62, aspect, 0.1, 260);
-    this.camera.position.set(0, 2.8, 10.5);
-    this.camera.lookAt(0, -0.5, -24);
+    this.camera = new THREE.PerspectiveCamera(56, aspect, 0.1, 280);
+    this.camera.position.set(0, 2.9, 11.4);
+    this.camera.lookAt(0, -0.45, -24);
 
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    pmrem.dispose();
+    this.envTexture = createSpaceEnvironmentMap(this.renderer);
+    this.scene.environment = this.envTexture;
 
-    const hemi = new THREE.HemisphereLight(0x93c5fd, 0x064e3b, 0.88);
-    this.scene.add(hemi);
-
-    const keyLight = new THREE.DirectionalLight(0xfff1e0, 2.05);
-    keyLight.position.set(12, 18, 14);
-    this.scene.add(keyLight);
-
-    this.rimLight = new THREE.DirectionalLight(0xd946ef, 0.92);
-    this.rimLight.position.set(-14, 6, -12);
-    this.scene.add(this.rimLight);
+    this.lightRig = createCinematicLightRig(this.scene, this.graphicsQuality, this.isSoftwareGl);
+    this.rimLight = this.lightRig.rimLight;
 
     this.environment = new CyberTrenchEnvironment(this.renderer, this.scene);
     this.scene.add(this.environment.group);
+    this.livingEnv = new LivingEnvironmentSet(this.scene);
+    this.livingEnv.setQuality(this.graphicsQuality);
 
     this.playerRig = createPlayerShip(this.jetId);
     this.playerRig.group.position.set(0, this.shipY, 0);
+    applyPbrShadowFlags(this.playerRig.group, this.graphicsQuality === 'high' && !this.isSoftwareGl, true);
     this.scene.add(this.playerRig.group);
 
     // Expanding EMP shockwave ring for Phantom special ability
@@ -488,47 +486,18 @@ export class SpaceShooterEngine {
     this.initBoltPools();
 
     // Instanced explosion particle pool
-    const pGeo = new THREE.OctahedronGeometry(0.28, 0);
-    const pMat = new THREE.MeshBasicMaterial({
-      color: 0xffffff,
-      transparent: true,
-      opacity: 0.92,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    const maxParticles = 220;
-    this.particleMesh = new THREE.InstancedMesh(pGeo, pMat, maxParticles);
-    this.particleMesh.frustumCulled = false;
-    this.particleMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    for (let i = 0; i < maxParticles; i++) {
-      this.particles.push({
-        active: false,
-        x: 0,
-        y: -999,
-        z: 0,
-        vx: 0,
-        vy: 0,
-        vz: 0,
-        life: 0,
-        maxLife: 1,
-        size: 1,
-        color: new THREE.Color(0xff9500),
-      });
-      _mat4.makeScale(0, 0, 0);
-      this.particleMesh.setMatrixAt(i, _mat4);
-      this.particleMesh.setColorAt(i, _whiteColor);
-    }
-    this.particleMesh.instanceMatrix.needsUpdate = true;
-    if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
-    this.scene.add(this.particleMesh);
+    // Cinematic multi-layer effects (fire, smoke, sparks, debris, shockwaves, flash light)
+    this.effects = new CinematicEffectsSystem(this.scene, this.graphicsQuality);
 
     if (!this.isSoftwareGl) {
       const w = container.clientWidth || window.innerWidth;
       const h = container.clientHeight || window.innerHeight;
       this.composer = new EffectComposer(this.renderer);
+      this.composer.setPixelRatio(this.getTargetPixelRatio());
       this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.3, 0.22, 0.9);
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(w, h), 0.16, 0.36, 1.05);
       this.composer.addPass(this.bloomPass);
+      this.composer.addPass(new OutputPass());
       this.renderer.compile(this.scene, this.camera);
     }
 
@@ -557,22 +526,29 @@ export class SpaceShooterEngine {
   }
 
   private initBoltPools(): void {
-    const pBoltGeo = new THREE.CylinderGeometry(0.11, 0.11, 3.6, 8);
-    pBoltGeo.rotateX(Math.PI / 2);
+    // Thinner, brighter console-style laser bolts: incandescent core + soft feathered sheath
+    const pBoltCoreGeo = new THREE.CylinderGeometry(0.032, 0.032, 4.3, 6);
+    pBoltCoreGeo.rotateX(Math.PI / 2);
+    const pBoltSheathGeo = new THREE.CylinderGeometry(0.095, 0.095, 4.9, 8);
+    pBoltSheathGeo.rotateX(Math.PI / 2);
     for (let i = 0; i < 110; i++) {
       const mat = new THREE.MeshBasicMaterial({
-        color: 0x4ade80,
+        color: 0xdcfce7,
         transparent: true,
-        opacity: 0.96,
+        opacity: 0.98,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
-      const mesh = new THREE.Mesh(pBoltGeo, mat);
+      const sheathMat = createLaserSheathMaterial(0x4ade80, 1.25);
+      const mesh = new THREE.Mesh(pBoltCoreGeo, mat);
+      const sheath = new THREE.Mesh(pBoltSheathGeo, sheathMat);
+      mesh.add(sheath);
       mesh.visible = false;
       this.scene.add(mesh);
       this.playerBolts.push({
         active: false,
         mesh,
+        sheathMat,
         x: 0,
         y: 0,
         z: 0,
@@ -589,21 +565,28 @@ export class SpaceShooterEngine {
       });
     }
 
-    const eBoltGeo = new THREE.SphereGeometry(0.36, 10, 10);
+    // Sleeker glowing enemy energy shots: tight bright core + soft outer plasma aura
+    const eBoltCoreGeo = new THREE.SphereGeometry(0.19, 8, 8);
+    const eBoltSheathGeo = new THREE.SphereGeometry(0.36, 10, 10);
     for (let i = 0; i < 96; i++) {
       const eBoltMat = new THREE.MeshBasicMaterial({
-        color: 0xff7b1c,
+        color: 0xfff3d6,
         transparent: true,
-        opacity: 0.96,
+        opacity: 0.98,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
-      const mesh = new THREE.Mesh(eBoltGeo, eBoltMat);
+      const sheathMat = createLaserSheathMaterial(0xff7b1c, 0.45);
+      sheathMat.uniforms.uOpacity.value = 0.78;
+      const mesh = new THREE.Mesh(eBoltCoreGeo, eBoltMat);
+      const sheath = new THREE.Mesh(eBoltSheathGeo, sheathMat);
+      mesh.add(sheath);
       mesh.visible = false;
       this.scene.add(mesh);
       this.enemyBolts.push({
         active: false,
         mesh,
+        sheathMat,
         x: 0,
         y: 0,
         z: 0,
@@ -705,14 +688,62 @@ export class SpaceShooterEngine {
     };
   }
 
+  private getTargetPixelRatio(): number {
+    if (this.isSoftwareGl) return 1;
+    const dpr = window.devicePixelRatio || 1;
+    return this.graphicsQuality === 'high' ? Math.min(dpr, 2) : Math.min(dpr, 1.25);
+  }
+
+  public getGraphicsQuality(): GraphicsQuality {
+    return this.graphicsQuality;
+  }
+
+  public setGraphicsQuality(quality: GraphicsQuality): void {
+    if (this.graphicsQuality === quality) return;
+    this.graphicsQuality = quality;
+    saveGraphicsQuality(quality);
+
+    const highGpu = quality === 'high' && !this.isSoftwareGl;
+    const targetPr = this.getTargetPixelRatio();
+    this.renderer.setPixelRatio(targetPr);
+    this.renderer.shadowMap.enabled = highGpu;
+    this.renderer.shadowMap.needsUpdate = true;
+    this.lightRig.applyQuality(quality, this.isSoftwareGl);
+    this.effects.setQuality(quality);
+    this.livingEnv.setQuality(quality);
+    applyPbrShadowFlags(this.playerRig.group, highGpu, true);
+    if (this.coopPartnerRig) {
+      applyPbrShadowFlags(this.coopPartnerRig.group, highGpu, true);
+    }
+    for (const e of this.enemies) {
+      applyPbrShadowFlags(e.rig.group, highGpu && e.kind === 'dreadnought', highGpu);
+    }
+
+    const w = this.container.clientWidth || window.innerWidth;
+    const h = this.container.clientHeight || window.innerHeight;
+    this.renderer.setSize(w, h);
+    if (this.composer) {
+      this.composer.setPixelRatio(targetPr);
+      this.composer.setSize(w, h);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.resolution.set(w, h);
+    }
+  }
+
   private onResize = () => {
     if (this.disposed) return;
     const w = this.container.clientWidth || window.innerWidth;
     const h = this.container.clientHeight || window.innerHeight;
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    const targetPr = this.getTargetPixelRatio();
+    this.renderer.setPixelRatio(targetPr);
     this.renderer.setSize(w, h);
-    if (this.composer) this.composer.setSize(w, h);
+    if (this.composer) {
+      this.composer.setPixelRatio(targetPr);
+      this.composer.setSize(w, h);
+    }
     if (this.bloomPass) this.bloomPass.resolution.set(w, h);
   };
 
@@ -824,6 +855,7 @@ export class SpaceShooterEngine {
     disposeObjectTree(this.playerRig.group);
     this.playerRig = createPlayerShip(this.jetId, this.skinId, this.trailId);
     this.playerRig.group.position.copy(pos);
+    applyPbrShadowFlags(this.playerRig.group, this.graphicsQuality === 'high' && !this.isSoftwareGl, true);
     this.scene.add(this.playerRig.group);
   }
 
@@ -1053,6 +1085,7 @@ export class SpaceShooterEngine {
     label.position.set(0, 1.85, 0);
     partnerRig.group.add(label);
     this.scene.add(partnerRig.group);
+    applyPbrShadowFlags(partnerRig.group, this.graphicsQuality === 'high' && !this.isSoftwareGl, true);
     this.coopPartnerRig = partnerRig;
     this.coopPartnerLabel = label;
 
@@ -1682,6 +1715,11 @@ export class SpaceShooterEngine {
         : 130;
 
     rig.group.position.set(baseX, baseY + 3, -125);
+    applyPbrShadowFlags(
+      rig.group,
+      this.graphicsQuality === 'high' && !this.isSoftwareGl && kind === 'dreadnought',
+      this.graphicsQuality === 'high' && !this.isSoftwareGl
+    );
     this.scene.add(rig.group);
 
     this.enemies.push({
@@ -1734,14 +1772,14 @@ export class SpaceShooterEngine {
     const prevMult = this.multiplier;
     this.multiplier = Math.min(10, this.multiplier + (isGoldenDrone ? 2 : 1));
     this.maxMultiplier = Math.max(this.maxMultiplier, this.multiplier);
-    if (this.multiplier >= 8) {
-      if (this.feverTimer <= 0 || prevMult < 8) {
+    if (this.multiplier >= FEVER_TRIGGER_MULTIPLIER) {
+      if (this.feverTimer <= 0 || prevMult < FEVER_TRIGGER_MULTIPLIER) {
         this.feverTimer = FEVER_DURATION;
         this.audio.playFeverStart();
         this.showBanner('OVERCHARGE FEVER · HYPER FIRE & +25% DMG!', 2.2);
         this.spawnExplosion(this.shipX, this.shipY, this.shipZ, 18, 0xfacc15, 14);
       } else {
-        this.feverTimer = Math.min(FEVER_DURATION, this.feverTimer + 0.35);
+        this.feverTimer = Math.min(FEVER_DURATION, this.feverTimer + 0.15);
       }
     }
   }
@@ -1812,7 +1850,9 @@ export class SpaceShooterEngine {
         : 1.0;
     this.updateParticles(dt * particleSlowFactor);
 
-    if (this.composer && !this.isSoftwareGl) {
+    updateShipShaderTime(performance.now() * 0.001);
+
+    if (this.composer && this.graphicsQuality === 'high' && !this.isSoftwareGl) {
       this.composer.render();
     } else {
       this.renderer.render(this.scene, this.camera);
@@ -1829,6 +1869,7 @@ export class SpaceShooterEngine {
 
   private updateTitleScene(dt: number, elapsed: number): void {
     this.environment.update(dt, 32, 'emerald_trench');
+    this.livingEnv.update(dt, 32, 'emerald_trench', this.camera);
 
     this.shipX = Math.sin(elapsed * 0.7) * 3.2;
     this.shipY = -1.0 + Math.sin(elapsed * 1.3) * 0.55;
@@ -1849,10 +1890,20 @@ export class SpaceShooterEngine {
     this.playerRig.leftFlame.scale.set(1, 1, flicker);
     this.playerRig.rightFlame.scale.set(1, 1, flicker);
 
-    this.camera.position.x = Math.sin(elapsed * 0.32) * 2.2;
-    this.camera.position.y = 2.6 + Math.cos(elapsed * 0.45) * 0.5;
-    this.camera.position.z = 9.8;
-    this.camera.lookAt(this.shipX * 0.35, -0.4, -24);
+    if (this.lightRig.engineAccentLight.visible) {
+      this.lightRig.engineAccentLight.position.set(this.shipX, this.shipY + 0.15, 2.5);
+      this.lightRig.engineAccentLight.color.setHex(this.getTrailHex());
+      this.lightRig.engineAccentLight.intensity = 1.65 + Math.sin(elapsed * 20) * 0.2;
+    }
+
+    if (Math.abs(this.camera.fov - 56) > 0.05) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 56, 6, dt);
+      this.camera.updateProjectionMatrix();
+    }
+    this.camera.position.x = Math.sin(elapsed * 0.28) * 2.4;
+    this.camera.position.y = 2.7 + Math.cos(elapsed * 0.4) * 0.48;
+    this.camera.position.z = 10.6;
+    this.camera.lookAt(this.shipX * 0.35, -0.35, -24);
   }
 
   private updateGameplay(dt: number): void {
@@ -1888,6 +1939,7 @@ export class SpaceShooterEngine {
         (this.barrelRollTimer > 0 ? 18 : 0)) *
       bossSlowFactor;
     this.environment.update(dt, scrollSpeed, this.sectorMode, bossActive, this.bossChaseBlend > 0.12);
+    this.livingEnv.update(dt, scrollSpeed, this.sectorMode, this.camera);
 
     // Timers
     if (this.bannerTimer > 0) {
@@ -2161,47 +2213,43 @@ export class SpaceShooterEngine {
     const trailHex = this.getTrailHex();
 
     if (this.playerRig.boostAura) {
-      const auraMat = this.playerRig.boostAura.material as THREE.MeshBasicMaterial;
+      const auraMat = this.playerRig.boostAura.material as THREE.ShaderMaterial;
       if (isSpecialNow) {
         this.playerRig.boostAura.visible = true;
         this.playerRig.boostAura.rotation.z += dt * 3.8;
-        this.playerRig.boostAura.scale.setScalar(1.0 + Math.sin(performance.now() * 0.022) * 0.08);
-        auraMat.color.setHex(accentHex);
-        auraMat.opacity = THREE.MathUtils.damp(
-          auraMat.opacity,
-          0.14 + Math.sin(performance.now() * 0.03) * 0.04,
+        this.playerRig.boostAura.scale.setScalar(1.0 + Math.sin(performance.now() * 0.022) * 0.06);
+        auraMat.uniforms.uColor.value.setHex(accentHex);
+        auraMat.uniforms.uOpacity.value = THREE.MathUtils.damp(
+          auraMat.uniforms.uOpacity.value,
+          0.34 + Math.sin(performance.now() * 0.03) * 0.08,
           14,
           dt
         );
       } else {
-        auraMat.opacity = THREE.MathUtils.damp(auraMat.opacity, 0, 12, dt);
-        if (auraMat.opacity < 0.02) {
+        auraMat.uniforms.uOpacity.value = THREE.MathUtils.damp(auraMat.uniforms.uOpacity.value, 0, 12, dt);
+        if (auraMat.uniforms.uOpacity.value < 0.015) {
           this.playerRig.boostAura.visible = false;
         }
       }
     }
 
-    const shieldMat = this.playerRig.shieldBubble.material as THREE.MeshBasicMaterial;
     const aegisActive = (this.jetId === 'chrono' || this.jetId === 'phantom' || this.jetId === 'cyber_kitsune') && isSpecialNow;
     const shieldPulseActive = this.shieldPulseActiveTimer > 0;
+    // Nearly invisible at idle; crisp faint shell during Shield Pulse / Aegis / Barrel Roll; ripples only when hit
     const shieldTargetOpacity = shieldPulseActive
-      ? 0.56
-      : aegisActive
-      ? 0.48
-      : this.barrelRollTimer > 0
-      ? 0.35
-      : this.playerHitFlash > 0
       ? 0.42
+      : aegisActive
+      ? 0.34
+      : this.barrelRollTimer > 0
+      ? 0.22
       : 0;
-    shieldMat.color.setHex(
-      shieldPulseActive
-        ? 0x2dd4bf
-        : this.playerHitFlash > 0 && this.shield <= 0
-        ? 0xef4444
-        : accentHex
-    );
-    shieldMat.opacity = THREE.MathUtils.damp(shieldMat.opacity, shieldTargetOpacity, 14, dt);
-    this.playerRig.shieldBubble.rotation.y += dt * (shieldPulseActive ? 6.5 : 3.5);
+    const shieldTint = shieldPulseActive
+      ? 0x2dd4bf
+      : this.playerHitFlash > 0 && this.shield <= 0
+      ? 0xff453a
+      : accentHex;
+    updateShieldRipple(this.playerRig.shieldBubble, dt, shieldTargetOpacity, shieldTint);
+    this.playerRig.shieldBubble.rotation.y += dt * (shieldPulseActive ? 2.6 : 0.8);
 
     const isOverdrive = this.jetId === 'vanguard' && isSpecialNow;
     const flamePulse =
@@ -2226,21 +2274,21 @@ export class SpaceShooterEngine {
       }
     }
 
-    // Afterburner bright engine trails + ram prow + speed streak particles
-    const lTrailMat = this.playerRig.leftAfterburnerTrail.material as THREE.MeshBasicMaterial;
-    const rTrailMat = this.playerRig.rightAfterburnerTrail.material as THREE.MeshBasicMaterial;
-    const ramMat = this.playerRig.ramProw.material as THREE.MeshBasicMaterial;
+    // Afterburner bright Mach-diamond trails + refractive shockwave prow + speed streak particles
+    const lTrailMat = this.playerRig.leftAfterburnerTrail.material as THREE.ShaderMaterial;
+    const rTrailMat = this.playerRig.rightAfterburnerTrail.material as THREE.ShaderMaterial;
+    const ramMat = this.playerRig.ramProw.material as THREE.ShaderMaterial;
     if (isAfterburnerNow) {
       this.playerRig.leftAfterburnerTrail.visible = true;
       this.playerRig.rightAfterburnerTrail.visible = true;
       this.playerRig.ramProw.visible = true;
-      const flicker = 0.9 + Math.sin(performance.now() * 0.06) * 0.22;
+      const flicker = 0.92 + Math.sin(performance.now() * 0.06) * 0.18;
       this.playerRig.leftAfterburnerTrail.scale.set(1, 1, flicker);
       this.playerRig.rightAfterburnerTrail.scale.set(1, 1, flicker);
-      this.playerRig.ramProw.rotation.z += dt * 7.5;
-      lTrailMat.opacity = 0.78;
-      rTrailMat.opacity = 0.78;
-      ramMat.opacity = 0.42 + Math.sin(performance.now() * 0.04) * 0.14;
+      this.playerRig.ramProw.rotation.z += dt * 4.5;
+      lTrailMat.uniforms.uOpacity.value = 0.85;
+      rTrailMat.uniforms.uOpacity.value = 0.85;
+      ramMat.uniforms.uOpacity.value = 0.52 + Math.sin(performance.now() * 0.04) * 0.12;
 
       this.afterburnerTrailAccum += dt;
       if (this.afterburnerTrailAccum >= 0.03) {
@@ -2259,10 +2307,10 @@ export class SpaceShooterEngine {
         );
       }
     } else {
-      lTrailMat.opacity = THREE.MathUtils.damp(lTrailMat.opacity, 0, 14, dt);
-      rTrailMat.opacity = THREE.MathUtils.damp(rTrailMat.opacity, 0, 14, dt);
-      ramMat.opacity = THREE.MathUtils.damp(ramMat.opacity, 0, 14, dt);
-      if (lTrailMat.opacity < 0.02) {
+      lTrailMat.uniforms.uOpacity.value = THREE.MathUtils.damp(lTrailMat.uniforms.uOpacity.value, 0, 14, dt);
+      rTrailMat.uniforms.uOpacity.value = THREE.MathUtils.damp(rTrailMat.uniforms.uOpacity.value, 0, 14, dt);
+      ramMat.uniforms.uOpacity.value = THREE.MathUtils.damp(ramMat.uniforms.uOpacity.value, 0, 14, dt);
+      if (lTrailMat.uniforms.uOpacity.value < 0.02) {
         this.playerRig.leftAfterburnerTrail.visible = false;
         this.playerRig.rightAfterburnerTrail.visible = false;
         this.playerRig.ramProw.visible = false;
@@ -2450,16 +2498,27 @@ export class SpaceShooterEngine {
     }
 
     // 5. Smooth Chase / Boss Encounter / Orbital Front-Facing Camera
-    this.cameraShake = THREE.MathUtils.damp(this.cameraShake, 0, 10, dt);
-    const shakeX = (Math.random() - 0.5) * this.cameraShake;
-    const shakeY = (Math.random() - 0.5) * this.cameraShake;
+    this.cameraShake = THREE.MathUtils.damp(this.cameraShake, 0, 8.8, dt);
+    this.cameraShakeTime += dt;
+    const shakeEnv = this.cameraShake * this.cameraShake;
+    const shakeAmt = this.cameraShake * 0.44 + shakeEnv * 0.24;
+    const sT = this.cameraShakeTime;
+    const shakeX = (Math.sin(sT * 54.0) * 0.68 + (Math.random() - 0.5) * 0.32) * shakeAmt;
+    const shakeY = (Math.cos(sT * 46.0) * 0.68 + (Math.random() - 0.5) * 0.32) * shakeAmt;
+    const shakeRoll = Math.sin(sT * 37.0) * shakeAmt * 0.042;
+
+    if (this.lightRig.engineAccentLight.visible) {
+      this.lightRig.engineAccentLight.position.set(this.shipX, this.shipY + 0.1, this.shipZ + 2.4);
+      this.lightRig.engineAccentLight.color.setHex(isAfterburnerNow ? 0xfbbf24 : this.getTrailHex());
+      this.lightRig.engineAccentLight.intensity = isAfterburnerNow ? 3.2 : isOverdrive ? 2.5 : 1.75;
+    }
 
     const rawB = this.bossChaseBlend;
     const b = rawB * rawB * (3 - 2 * rawB);
     const bossFrame = this.bossSceneBlend * (1 - b);
     const targetFov = Math.max(
-      isAfterburnerNow ? 75 : this.barrelRollTimer > 0 ? 70 : isOverdrive ? 67 : 62 + bossFrame * 3.0,
-      62 + b * 6
+      isAfterburnerNow ? 68 : this.barrelRollTimer > 0 ? 63 : isOverdrive ? 60 : 56 + bossFrame * 2.8,
+      56 + b * 6
     );
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6.5, dt);
@@ -2467,12 +2526,12 @@ export class SpaceShooterEngine {
     }
 
     const theta = b * Math.PI;
-    const orbitZ = THREE.MathUtils.lerp(10.6 + bossFrame * 1.25, 14.2, b);
+    const orbitZ = THREE.MathUtils.lerp(11.4 + bossFrame * 1.3, 14.8, b);
     const targetCamX = this.shipX * THREE.MathUtils.lerp(0.62, 0.48, b) + Math.sin(theta) * 13.5;
-    const targetCamY = this.shipY * 0.45 + THREE.MathUtils.lerp(3.1 + bossFrame * 0.35, 2.5, b) + Math.sin(theta) * 1.5;
+    const targetCamY = this.shipY * 0.45 + THREE.MathUtils.lerp(3.15 + bossFrame * 0.35, 2.55, b) + Math.sin(theta) * 1.5;
     const targetCamZ = this.shipZ + Math.cos(theta) * orbitZ;
     const lookX = this.shipX * THREE.MathUtils.lerp(0.42, 0.55, b);
-    const lookY = this.shipY * 0.35 + THREE.MathUtils.lerp(-0.3 + bossFrame * 0.45, 0.25, b);
+    const lookY = this.shipY * 0.35 + THREE.MathUtils.lerp(-0.28 + bossFrame * 0.45, 0.25, b);
     const lookZ = this.shipZ - Math.cos(theta) * 24;
 
     this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, targetCamX, 6.5, dt) + shakeX;
@@ -2482,6 +2541,9 @@ export class SpaceShooterEngine {
     this.camLookY = THREE.MathUtils.damp(this.camLookY, lookY, 8.5, dt);
     this.camLookZ = THREE.MathUtils.damp(this.camLookZ, lookZ, 8.5, dt);
     this.camera.lookAt(this.camLookX, this.camLookY, this.camLookZ);
+    if (shakeAmt > 0.002) {
+      this.camera.rotation.z += shakeRoll;
+    }
   }
 
   private activateAfterburner(): void {
@@ -2748,8 +2810,22 @@ export class SpaceShooterEngine {
     bolt.colorHex = colorHex;
     bolt.visualOnly = visualOnly;
     bolt.mesh.position.set(x, y, z);
-    bolt.mesh.scale.set(scaleMult, scaleMult, scaleMult);
-    (bolt.mesh.material as THREE.MeshBasicMaterial).color.setHex(colorHex);
+    if (splash) {
+      // Plasma bolts stay compact and intense
+      bolt.mesh.scale.set(scaleMult * 1.35, scaleMult * 1.35, scaleMult * 0.42);
+    } else {
+      bolt.mesh.scale.set(scaleMult, scaleMult, scaleMult);
+    }
+    if (Math.abs(vx) > 0.2 || Math.abs(vy) > 0.2) {
+      _v2.set(x + vx, y + vy, z + vz);
+      bolt.mesh.lookAt(_v2);
+    } else {
+      bolt.mesh.rotation.set(0, 0, 0);
+    }
+    _boltColor.setHex(colorHex);
+    (bolt.mesh.material as THREE.MeshBasicMaterial).color.copy(_boltColor).lerp(_whiteColor, 0.62).multiplyScalar(1.38);
+    bolt.sheathMat.uniforms.uColor.value.copy(_boltColor);
+    bolt.sheathMat.uniforms.uOpacity.value = splash ? 0.88 : 0.72;
     bolt.mesh.visible = true;
     if (!visualOnly) {
       this.shotsFired++;
@@ -3055,6 +3131,8 @@ export class SpaceShooterEngine {
       e.y = THREE.MathUtils.damp(e.y, targetY, 3.8, dt);
 
       e.rig.group.position.set(e.x, e.y, e.z);
+      const distBoost = 1 + THREE.MathUtils.clamp((Math.abs(e.z - this.shipZ) - 14) / 68, 0, 0.44);
+      e.rig.group.scale.setScalar(e.rig.baseScale * distBoost);
       e.rig.group.rotation.y = THREE.MathUtils.damp(e.rig.group.rotation.y, 0, 8, realDt);
       e.rig.group.rotation.z = THREE.MathUtils.clamp((prevX - e.x) * 0.38, -0.45, 0.45);
 
@@ -3537,16 +3615,31 @@ export class SpaceShooterEngine {
 
     const mat = bolt.mesh.material as THREE.MeshBasicMaterial;
     if (pattern === 'spread') {
-      mat.color.setHex(0xff3355);
-      bolt.mesh.scale.set(scale * 1.15, scale * 1.15, scale * 1.15);
+      _boltColor.setHex(0xff3355);
+      mat.color.copy(_boltColor).lerp(_whiteColor, 0.58).multiplyScalar(1.28);
+      bolt.sheathMat.uniforms.uColor.value.copy(_boltColor);
+      bolt.sheathMat.uniforms.uOpacity.value = 0.8;
+      bolt.mesh.scale.set(scale * 0.62, scale * 0.62, scale * 3.2);
     } else if (pattern === 'tracking') {
-      mat.color.setHex(0xd946ef);
-      bolt.mesh.scale.set(scale * 1.65, scale * 1.65, scale * 1.65);
+      _boltColor.setHex(0xd946ef);
+      mat.color.copy(_boltColor).lerp(_whiteColor, 0.52).multiplyScalar(1.25);
+      bolt.sheathMat.uniforms.uColor.value.copy(_boltColor);
+      bolt.sheathMat.uniforms.uOpacity.value = 0.82;
+      bolt.mesh.scale.set(scale * 1.25, scale * 1.25, scale * 1.25);
     } else {
-      mat.color.setHex(0xffaa22);
-      bolt.mesh.scale.set(scale, scale, scale * 1.6);
+      _boltColor.setHex(0xff9c24);
+      mat.color.copy(_boltColor).lerp(_whiteColor, 0.62).multiplyScalar(1.32);
+      bolt.sheathMat.uniforms.uColor.value.copy(_boltColor);
+      bolt.sheathMat.uniforms.uOpacity.value = 0.76;
+      bolt.mesh.scale.set(scale * 0.48, scale * 0.48, scale * 3.9);
     }
     bolt.mesh.position.set(sx, sy, sz);
+    if (pattern !== 'tracking' && (Math.abs(vx) > 0.2 || Math.abs(vy) > 0.2)) {
+      _v2.set(sx + vx, sy + vy, sz + vz);
+      bolt.mesh.lookAt(_v2);
+    } else {
+      bolt.mesh.rotation.set(0, 0, 0);
+    }
     bolt.mesh.visible = true;
 
     if (this.coopActive && this.coopIsHost && !fromNetwork) {
@@ -3979,6 +4072,10 @@ export class SpaceShooterEngine {
       b.y += b.vy * dt;
       b.z += b.vz * dt;
       b.mesh.position.set(b.x, b.y, b.z);
+      if (b.homing && (Math.abs(b.vx) > 0.2 || Math.abs(b.vy) > 0.2)) {
+        _v2.set(b.x + b.vx, b.y + b.vy, b.z + b.vz);
+        b.mesh.lookAt(_v2);
+      }
 
       if (b.z < -135) {
         b.active = false;
@@ -4130,15 +4227,14 @@ export class SpaceShooterEngine {
       }
     }
 
-    this.spawnExplosion(
+    this.effects.spawnShipExplosion(
       e.x,
       e.y,
       e.z,
-      isBoss ? 52 : isGoldenDrone ? 34 : isHeavy ? 24 : 15,
+      isBoss ? 1.55 : isGoldenDrone ? 1.15 : isHeavy ? 1.25 : 0.88,
       isGoldenDrone ? 0xfacc15 : 0xff7b1c,
-      isBoss ? 24 : 13
+      isBoss
     );
-    this.spawnExplosion(e.x, e.y, e.z, isBoss ? 26 : 8, 0xfef08a, 10);
     if (isGoldenDrone) {
       this.audio.playGoldenDroneDrop();
       this.showBanner('GOLDEN DRONE DESTROYED · WINGMAN + UPGRADE!', 2.1);
@@ -4224,7 +4320,7 @@ export class SpaceShooterEngine {
         b.vx = THREE.MathUtils.damp(b.vx, _v1.x, 1.45, dt);
         b.vy = THREE.MathUtils.damp(b.vy, _v1.y, 1.45, dt);
         b.vz = THREE.MathUtils.damp(b.vz, _v1.z, 1.45, dt);
-        const pulse = 1.55 + Math.sin(b.age * 14) * 0.25;
+        const pulse = 1.18 + Math.sin(b.age * 14) * 0.16;
         b.mesh.scale.setScalar(pulse);
       }
 
@@ -4323,6 +4419,19 @@ export class SpaceShooterEngine {
     this.playerHitFlashMax = hullDamaged ? (isHeavy ? 0.5 : 0.32) : isHeavy ? 0.26 : 0.16;
     this.playerHitFlash = this.playerHitFlashMax;
 
+    // Trigger directional energy ripple on shield bubble from incoming hit side
+    const rippleDir = new THREE.Vector3(
+      opts?.sourceX !== undefined ? opts.sourceX - this.shipX : (Math.random() - 0.5) * 0.9,
+      opts?.sourceY !== undefined ? opts.sourceY - this.shipY : 0.2,
+      -1.2
+    );
+    triggerShieldRipple(
+      this.playerRig.shieldBubble,
+      rippleDir,
+      isHeavy ? 1.25 : 0.95,
+      hullDamaged ? 0xff453a : 0x7dd3fc
+    );
+
     // Audio & particle feedback reflecting shield absorption vs hull damage
     this.audio.playPlayerHit(!hullDamaged);
     if (isHeavy) {
@@ -4331,17 +4440,14 @@ export class SpaceShooterEngine {
     }
 
     if (hadShield) {
-      this.spawnExplosion(this.shipX, this.shipY, this.shipZ, isHeavy ? 12 : 7, 0x38bdf8, 10);
+      this.effects.spawnExplosion(this.shipX, this.shipY, this.shipZ, isHeavy ? 12 : 7, 0x38bdf8, 10);
     }
     if (hullDamaged) {
-      this.spawnExplosion(
-        this.shipX,
-        this.shipY,
-        this.shipZ,
-        isHeavy ? 18 : 10,
-        0xef4444,
-        isHeavy ? 14 : 10
-      );
+      if (isHeavy) {
+        this.effects.spawnShipExplosion(this.shipX, this.shipY, this.shipZ, 1.0, 0xef4444, false);
+      } else {
+        this.effects.spawnExplosion(this.shipX, this.shipY, this.shipZ, 12, 0xff5a2a, 11);
+      }
     }
 
     if (this.health <= 0) {
@@ -4464,80 +4570,15 @@ export class SpaceShooterEngine {
     hexColor: number,
     size = 0.7
   ): void {
-    for (const p of this.particles) {
-      if (p.active) continue;
-      p.active = true;
-      p.x = x;
-      p.y = y;
-      p.z = z;
-      p.vx = vx;
-      p.vy = vy;
-      p.vz = vz;
-      p.maxLife = 0.22;
-      p.life = 0.22;
-      p.size = size;
-      p.color.setHex(hexColor);
-      return;
-    }
+    this.effects.spawnTrailPuff(x, y, z, vx, vy, vz, hexColor, size);
   }
 
   private spawnExplosion(x: number, y: number, z: number, count: number, hexColor: number, speed: number): void {
-    let spawned = 0;
-    for (const p of this.particles) {
-      if (p.active) continue;
-      p.active = true;
-      p.x = x;
-      p.y = y;
-      p.z = z;
-      const theta = Math.random() * Math.PI * 2;
-      const phi = Math.acos(2 * Math.random() - 1);
-      const s = speed * (0.4 + Math.random() * 0.85);
-      p.vx = Math.sin(phi) * Math.cos(theta) * s;
-      p.vy = Math.sin(phi) * Math.sin(theta) * s;
-      p.vz = Math.cos(phi) * s;
-      p.maxLife = 0.28 + Math.random() * 0.35;
-      p.life = p.maxLife;
-      p.size = 0.65 + Math.random() * 1.1;
-      p.color.setHex(hexColor);
-      spawned++;
-      if (spawned >= count) break;
-    }
+    this.effects.spawnExplosion(x, y, z, count, hexColor, speed);
   }
 
   private updateParticles(dt: number): void {
-    let dirty = false;
-    for (let i = 0; i < this.particles.length; i++) {
-      const p = this.particles[i];
-      if (!p.active) continue;
-      dirty = true;
-      p.life -= dt;
-      if (p.life <= 0) {
-        p.active = false;
-        _mat4.makeScale(0, 0, 0);
-        this.particleMesh.setMatrixAt(i, _mat4);
-        continue;
-      }
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.z += p.vz * dt;
-      p.vx *= 0.96;
-      p.vy *= 0.96;
-      p.vz *= 0.96;
-
-      const s = (p.life / p.maxLife) * p.size;
-      _v1.set(p.x, p.y, p.z);
-      _euler.set(p.life * 6, p.life * 4, 0);
-      _quat.setFromEuler(_euler);
-      _scale.set(s, s, s);
-      _mat4.compose(_v1, _quat, _scale);
-      this.particleMesh.setMatrixAt(i, _mat4);
-      this.particleMesh.setColorAt(i, p.color);
-    }
-
-    if (dirty) {
-      this.particleMesh.instanceMatrix.needsUpdate = true;
-      if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
-    }
+    this.effects.update(dt, this.camera);
   }
 
   private updateCoopGuestVisuals(dt: number): void {
@@ -4552,6 +4593,8 @@ export class SpaceShooterEngine {
         e.y = THREE.MathUtils.damp(e.y, e.syncTargetY, 12, dt);
         e.z = THREE.MathUtils.damp(e.z, e.syncTargetZ, 12, dt);
         e.rig.group.position.set(e.x, e.y, e.z);
+        const distBoost = 1 + THREE.MathUtils.clamp((Math.abs(e.z - this.shipZ) - 14) / 68, 0, 0.44);
+        e.rig.group.scale.setScalar(e.rig.baseScale * distBoost);
         e.rig.group.rotation.z = THREE.MathUtils.clamp((prevX - e.x) * 0.45, -0.45, 0.45);
       }
       if (e.kind === 'dreadnought') {
@@ -4662,6 +4705,11 @@ export class SpaceShooterEngine {
       } else {
         const rig = createEnemyModel(se.kind, world.wave);
         rig.group.position.set(se.x, se.y, se.z);
+        applyPbrShadowFlags(
+          rig.group,
+          this.graphicsQuality === 'high' && !this.isSoftwareGl && se.kind === 'dreadnought',
+          this.graphicsQuality === 'high' && !this.isSoftwareGl
+        );
         this.scene.add(rig.group);
         this.enemies.push({
           id: se.id,
@@ -4750,13 +4798,18 @@ export class SpaceShooterEngine {
     rig.rightAfterburnerTrail.visible = ps.afterburner;
     rig.ramProw.visible = ps.afterburner;
     if (ps.afterburner) {
-      (rig.leftAfterburnerTrail.material as THREE.MeshBasicMaterial).opacity = 0.72;
-      (rig.rightAfterburnerTrail.material as THREE.MeshBasicMaterial).opacity = 0.72;
-      (rig.ramProw.material as THREE.MeshBasicMaterial).opacity = 0.42;
+      (rig.leftAfterburnerTrail.material as THREE.ShaderMaterial).uniforms.uOpacity.value = 0.82;
+      (rig.rightAfterburnerTrail.material as THREE.ShaderMaterial).uniforms.uOpacity.value = 0.82;
+      (rig.ramProw.material as THREE.ShaderMaterial).uniforms.uOpacity.value = 0.52;
     }
 
-    const shieldMat = rig.shieldBubble.material as THREE.MeshBasicMaterial;
-    shieldMat.opacity = THREE.MathUtils.damp(shieldMat.opacity, ps.shieldPulse ? 0.55 : ps.specialActive ? 0.35 : 0, 12, dt);
+    const partnerAccent = JETS[this.coopPartnerInfo.jetId]?.accentHex ?? 0x38bdf8;
+    updateShieldRipple(
+      rig.shieldBubble,
+      dt,
+      ps.shieldPulse ? 0.42 : ps.specialActive ? 0.26 : 0,
+      ps.shieldPulse ? 0x2dd4bf : partnerAccent
+    );
 
     if ((ps.afterburner || ps.specialActive) && !ps.downed) {
       this.coopPartnerTrailAccum += dt;
@@ -4951,7 +5004,7 @@ export class SpaceShooterEngine {
       feverMeter:
         this.feverTimer > 0
           ? Math.min(1, this.feverTimer / FEVER_DURATION)
-          : Math.min(1, Math.max(0, (this.multiplier - 1) / 7)),
+          : Math.min(1, Math.max(0, (this.multiplier - 1) / (FEVER_TRIGGER_MULTIPLIER - 1))),
       feverTimeLeft: this.feverTimer,
       bossSlowMoActive: this.bossSlowMoTimer > 0,
       wave: this.wave,
@@ -5061,7 +5114,11 @@ export class SpaceShooterEngine {
     disposeObjectTree(this.playerRig.group);
 
     this.audio.dispose();
+    this.effects.dispose();
+    this.livingEnv.dispose();
     this.environment.dispose();
+    this.envTexture?.dispose();
+    this.envTexture = null;
     this.composer?.dispose();
     this.renderer.dispose();
     if (canvas.parentElement === this.container) {

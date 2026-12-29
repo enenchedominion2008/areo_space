@@ -6,10 +6,13 @@ Zero external dependencies (uses Python 3 standard library: http.server, sqlite3
 
 import argparse
 import json
+import math
 import os
+import re
 import sqlite3
 import sys
 import threading
+import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
@@ -19,6 +22,24 @@ DB_PATH = os.environ.get(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "game_saves.db"),
 )
 DB_LOCK = threading.Lock()
+RATE_LOCK = threading.Lock()
+LAST_SCORE_SUBMIT_AT: dict[str, float] = {}
+
+MAX_REQUEST_BYTES = 1024 * 1024  # 1 MB
+MAX_CHECKPOINT_JSON_BYTES = 256 * 1024  # 256 KB
+MAX_WAVE = 30
+MAX_MULTIPLIER = 10
+MAX_KILLS_PER_RUN = 1500
+MAX_SCORE_PER_RUN = 1_500_000
+MAX_CREDITS_PER_RUN = 6_000
+MAX_STAT_VALUE = 2000.0
+MAX_LASER_LEVEL = 10
+SCORE_COOLDOWN_SECONDS = 1.0
+
+PLAYER_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{8,64}$")
+SLOT_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,32}$")
+SECTOR_MODE_RE = re.compile(r"^[a-zA-Z0-9_-]{1,32}$")
+
 VALID_JETS = (
     "vanguard",
     "phantom",
@@ -29,6 +50,11 @@ VALID_JETS = (
     "netrunner",
     "shogun_mk9",
 )
+VALID_UPGRADES = {
+    "hull_upgrade": "hull_upgrade",
+    "shield_upgrade": "shield_upgrade",
+    "laser_upgrade": "laser_upgrade",
+}
 SKIN_COSTS = {
     "factory": 0,
     "cyber_cobalt": 0,
@@ -63,6 +89,12 @@ MOD_COSTS = {
 }
 
 
+class BadRequestError(Exception):
+    def __init__(self, message: str, status: int = 400) -> None:
+        super().__init__(message)
+        self.status = status
+
+
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -73,11 +105,156 @@ def get_conn() -> sqlite3.Connection:
     return conn
 
 
-def ensure_column(cur: sqlite3.Cursor, table: str, column: str, definition: str) -> None:
+def get_table_columns(cur: sqlite3.Cursor, table: str) -> set[str]:
     cur.execute(f"PRAGMA table_info({table})")
-    cols = {row[1] for row in cur.fetchall()}
-    if column not in cols:
+    return {row[1] for row in cur.fetchall()}
+
+
+def ensure_column(cur: sqlite3.Cursor, table: str, column: str, definition: str) -> None:
+    if column not in get_table_columns(cur, table):
         cur.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
+def table_exists(cur: sqlite3.Cursor, table: str) -> bool:
+    cur.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,))
+    return cur.fetchone() is not None
+
+
+def parse_int(
+    value,
+    field: str,
+    *,
+    default: int = 0,
+    min_val: int | None = None,
+    max_val: int | None = None,
+    clamp: bool = False,
+) -> int:
+    if value is None:
+        num = default
+    elif isinstance(value, bool):
+        raise BadRequestError(f"Field '{field}' must be an integer")
+    elif isinstance(value, int):
+        num = value
+    elif isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            raise BadRequestError(f"Field '{field}' must be an integer")
+        num = int(value)
+    elif isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            num = default
+        else:
+            try:
+                num = int(stripped)
+            except ValueError as exc:
+                raise BadRequestError(f"Field '{field}' must be a valid integer") from exc
+    else:
+        raise BadRequestError(f"Field '{field}' must be an integer")
+
+    if clamp:
+        if min_val is not None:
+            num = max(min_val, num)
+        if max_val is not None:
+            num = min(max_val, num)
+    else:
+        if min_val is not None and num < min_val:
+            raise BadRequestError(f"Field '{field}' must be >= {min_val}")
+        if max_val is not None and num > max_val:
+            raise BadRequestError(f"Field '{field}' must be <= {max_val}")
+    return num
+
+
+def parse_float(
+    value,
+    field: str,
+    *,
+    default: float = 0.0,
+    min_val: float | None = None,
+    max_val: float | None = None,
+    clamp: bool = False,
+) -> float:
+    if value is None:
+        num = float(default)
+    elif isinstance(value, bool):
+        raise BadRequestError(f"Field '{field}' must be a number")
+    elif isinstance(value, (int, float)):
+        num = float(value)
+    elif isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            num = float(default)
+        else:
+            try:
+                num = float(stripped)
+            except ValueError as exc:
+                raise BadRequestError(f"Field '{field}' must be a valid number") from exc
+    else:
+        raise BadRequestError(f"Field '{field}' must be a number")
+
+    if not math.isfinite(num):
+        raise BadRequestError(f"Field '{field}' must be a finite number")
+
+    if clamp:
+        if min_val is not None:
+            num = max(min_val, num)
+        if max_val is not None:
+            num = min(max_val, num)
+    else:
+        if min_val is not None and num < min_val:
+            raise BadRequestError(f"Field '{field}' must be >= {min_val}")
+        if max_val is not None and num > max_val:
+            raise BadRequestError(f"Field '{field}' must be <= {max_val}")
+    return num
+
+
+def parse_bool(value, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    raise BadRequestError("Expected a boolean value")
+
+
+def parse_pilot_name(value) -> str:
+    if value is None:
+        return "VANGUARD-01"
+    if not isinstance(value, str):
+        raise BadRequestError("Field 'pilot_name' must be a string")
+    cleaned = re.sub(r"[^a-zA-Z0-9 _\-']", "", value).strip()[:24]
+    return cleaned or "VANGUARD-01"
+
+
+def parse_slot_id(value, fallback: str | None = "autosave") -> str:
+    if value is None:
+        if fallback is not None:
+            return fallback
+        raise BadRequestError("Missing slot parameter")
+    if not isinstance(value, str):
+        raise BadRequestError("Field 'slot_id' must be a string")
+    cleaned = value.strip()
+    if not SLOT_ID_RE.match(cleaned):
+        raise BadRequestError("Invalid slot_id format")
+    return cleaned
+
+
+def parse_sector_mode(value) -> str:
+    if value is None:
+        return "emerald_trench"
+    if not isinstance(value, str):
+        raise BadRequestError("Field 'sector_mode' must be a string")
+    cleaned = value.strip()
+    if not SECTOR_MODE_RE.match(cleaned):
+        return "emerald_trench"
+    return cleaned
+
+
+def parse_jet_id(value) -> str:
+    if value is None:
+        return "vanguard"
+    if not isinstance(value, str):
+        raise BadRequestError("Field 'selected_jet' must be a string")
+    cleaned = value.strip()
+    return cleaned if cleaned in VALID_JETS else "vanguard"
 
 
 def init_db() -> None:
@@ -87,59 +264,167 @@ def init_db() -> None:
         conn = get_conn()
         try:
             cur = conn.cursor()
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS pilot_profile (
-                    id INTEGER PRIMARY KEY CHECK (id = 1),
-                    pilot_name TEXT NOT NULL DEFAULT 'VANGUARD-01',
-                    selected_jet TEXT NOT NULL DEFAULT 'vanguard',
-                    high_score INTEGER NOT NULL DEFAULT 0,
-                    best_wave INTEGER NOT NULL DEFAULT 1,
-                    total_kills INTEGER NOT NULL DEFAULT 0,
-                    total_runs INTEGER NOT NULL DEFAULT 0,
-                    credits INTEGER NOT NULL DEFAULT 0,
-                    hull_upgrade INTEGER NOT NULL DEFAULT 0,
-                    shield_upgrade INTEGER NOT NULL DEFAULT 0,
-                    laser_upgrade INTEGER NOT NULL DEFAULT 0,
-                    updated_at TEXT NOT NULL
-                )
-                """
-            )
-            ensure_column(cur, "pilot_profile", "selected_jet", "TEXT NOT NULL DEFAULT 'vanguard'")
-            ensure_column(cur, "pilot_profile", "selected_skin", "TEXT NOT NULL DEFAULT 'factory'")
-            ensure_column(cur, "pilot_profile", "selected_trail", "TEXT NOT NULL DEFAULT 'jet_default'")
-            ensure_column(cur, "pilot_profile", "unlocked_skins_json", "TEXT NOT NULL DEFAULT '[\"factory\"]'")
-            ensure_column(cur, "pilot_profile", "unlocked_trails_json", "TEXT NOT NULL DEFAULT '[\"jet_default\"]'")
-            ensure_column(cur, "pilot_profile", "unlocked_mods_json", "TEXT NOT NULL DEFAULT '[]'")
-            ensure_column(cur, "pilot_profile", "equipped_mods_json", "TEXT NOT NULL DEFAULT '[]'")
 
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS save_slots (
-                    slot_id TEXT PRIMARY KEY,
-                    pilot_name TEXT NOT NULL,
-                    selected_jet TEXT NOT NULL DEFAULT 'vanguard',
-                    wave INTEGER NOT NULL,
-                    score INTEGER NOT NULL,
-                    multiplier INTEGER NOT NULL,
-                    health REAL NOT NULL,
-                    max_health REAL NOT NULL,
-                    shield REAL NOT NULL,
-                    max_shield REAL NOT NULL,
-                    laser_level INTEGER NOT NULL,
-                    kills INTEGER NOT NULL,
-                    sector_mode TEXT NOT NULL,
-                    payload_json TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+            # Migrate legacy single-player pilot_profile table (id=1) to player_id primary key
+            if table_exists(cur, "pilot_profile") and "player_id" not in get_table_columns(cur, "pilot_profile"):
+                cur.execute("ALTER TABLE pilot_profile RENAME TO pilot_profile_legacy")
+                cur.execute(
+                    """
+                    CREATE TABLE pilot_profile (
+                        player_id TEXT PRIMARY KEY,
+                        pilot_name TEXT NOT NULL DEFAULT 'VANGUARD-01',
+                        selected_jet TEXT NOT NULL DEFAULT 'vanguard',
+                        selected_skin TEXT NOT NULL DEFAULT 'factory',
+                        selected_trail TEXT NOT NULL DEFAULT 'jet_default',
+                        unlocked_skins_json TEXT NOT NULL DEFAULT '["factory"]',
+                        unlocked_trails_json TEXT NOT NULL DEFAULT '["jet_default"]',
+                        unlocked_mods_json TEXT NOT NULL DEFAULT '[]',
+                        equipped_mods_json TEXT NOT NULL DEFAULT '[]',
+                        high_score INTEGER NOT NULL DEFAULT 0,
+                        best_wave INTEGER NOT NULL DEFAULT 1,
+                        total_kills INTEGER NOT NULL DEFAULT 0,
+                        total_runs INTEGER NOT NULL DEFAULT 0,
+                        credits INTEGER NOT NULL DEFAULT 0,
+                        hull_upgrade INTEGER NOT NULL DEFAULT 0,
+                        shield_upgrade INTEGER NOT NULL DEFAULT 0,
+                        laser_upgrade INTEGER NOT NULL DEFAULT 0,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
                 )
-                """
-            )
-            ensure_column(cur, "save_slots", "selected_jet", "TEXT NOT NULL DEFAULT 'vanguard'")
+                legacy_cols = get_table_columns(cur, "pilot_profile_legacy")
+                cur.execute("SELECT * FROM pilot_profile_legacy LIMIT 1")
+                row = cur.fetchone()
+                if row is not None:
+                    r = dict(row)
+                    cur.execute(
+                        """
+                        INSERT INTO pilot_profile (
+                            player_id, pilot_name, selected_jet, selected_skin, selected_trail,
+                            unlocked_skins_json, unlocked_trails_json, unlocked_mods_json, equipped_mods_json,
+                            high_score, best_wave, total_kills, total_runs, credits,
+                            hull_upgrade, shield_upgrade, laser_upgrade, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            "legacy-player-0001",
+                            r.get("pilot_name", "VANGUARD-01"),
+                            r.get("selected_jet", "vanguard"),
+                            r.get("selected_skin", "factory") if "selected_skin" in legacy_cols else "factory",
+                            r.get("selected_trail", "jet_default") if "selected_trail" in legacy_cols else "jet_default",
+                            r.get("unlocked_skins_json", '["factory"]') if "unlocked_skins_json" in legacy_cols else '["factory"]',
+                            r.get("unlocked_trails_json", '["jet_default"]') if "unlocked_trails_json" in legacy_cols else '["jet_default"]',
+                            r.get("unlocked_mods_json", "[]") if "unlocked_mods_json" in legacy_cols else "[]",
+                            r.get("equipped_mods_json", "[]") if "equipped_mods_json" in legacy_cols else "[]",
+                            int(r.get("high_score", 0) or 0),
+                            int(r.get("best_wave", 1) or 1),
+                            int(r.get("total_kills", 0) or 0),
+                            int(r.get("total_runs", 0) or 0),
+                            int(r.get("credits", 0) or 0),
+                            int(r.get("hull_upgrade", 0) or 0),
+                            int(r.get("shield_upgrade", 0) or 0),
+                            int(r.get("laser_upgrade", 0) or 0),
+                            r.get("updated_at", utc_now_iso()),
+                        ),
+                    )
+                cur.execute("DROP TABLE pilot_profile_legacy")
+            else:
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS pilot_profile (
+                        player_id TEXT PRIMARY KEY,
+                        pilot_name TEXT NOT NULL DEFAULT 'VANGUARD-01',
+                        selected_jet TEXT NOT NULL DEFAULT 'vanguard',
+                        selected_skin TEXT NOT NULL DEFAULT 'factory',
+                        selected_trail TEXT NOT NULL DEFAULT 'jet_default',
+                        unlocked_skins_json TEXT NOT NULL DEFAULT '["factory"]',
+                        unlocked_trails_json TEXT NOT NULL DEFAULT '["jet_default"]',
+                        unlocked_mods_json TEXT NOT NULL DEFAULT '[]',
+                        equipped_mods_json TEXT NOT NULL DEFAULT '[]',
+                        high_score INTEGER NOT NULL DEFAULT 0,
+                        best_wave INTEGER NOT NULL DEFAULT 1,
+                        total_kills INTEGER NOT NULL DEFAULT 0,
+                        total_runs INTEGER NOT NULL DEFAULT 0,
+                        credits INTEGER NOT NULL DEFAULT 0,
+                        hull_upgrade INTEGER NOT NULL DEFAULT 0,
+                        shield_upgrade INTEGER NOT NULL DEFAULT 0,
+                        laser_upgrade INTEGER NOT NULL DEFAULT 0,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
+                )
+
+            # Migrate legacy save_slots table to composite PRIMARY KEY (player_id, slot_id)
+            if table_exists(cur, "save_slots") and "player_id" not in get_table_columns(cur, "save_slots"):
+                cur.execute("ALTER TABLE save_slots RENAME TO save_slots_legacy")
+                cur.execute(
+                    """
+                    CREATE TABLE save_slots (
+                        player_id TEXT NOT NULL,
+                        slot_id TEXT NOT NULL,
+                        pilot_name TEXT NOT NULL,
+                        selected_jet TEXT NOT NULL DEFAULT 'vanguard',
+                        wave INTEGER NOT NULL,
+                        score INTEGER NOT NULL,
+                        multiplier INTEGER NOT NULL,
+                        health REAL NOT NULL,
+                        max_health REAL NOT NULL,
+                        shield REAL NOT NULL,
+                        max_shield REAL NOT NULL,
+                        laser_level INTEGER NOT NULL,
+                        kills INTEGER NOT NULL,
+                        sector_mode TEXT NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (player_id, slot_id)
+                    )
+                    """
+                )
+                cur.execute(
+                    """
+                    INSERT OR IGNORE INTO save_slots (
+                        player_id, slot_id, pilot_name, selected_jet, wave, score, multiplier,
+                        health, max_health, shield, max_shield, laser_level, kills,
+                        sector_mode, payload_json, updated_at
+                    )
+                    SELECT 'legacy-player-0001', slot_id, pilot_name,
+                           COALESCE(selected_jet, 'vanguard'), wave, score, multiplier,
+                           health, max_health, shield, max_shield, laser_level, kills,
+                           sector_mode, payload_json, updated_at
+                    FROM save_slots_legacy
+                    """
+                )
+                cur.execute("DROP TABLE save_slots_legacy")
+            else:
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS save_slots (
+                        player_id TEXT NOT NULL,
+                        slot_id TEXT NOT NULL,
+                        pilot_name TEXT NOT NULL,
+                        selected_jet TEXT NOT NULL DEFAULT 'vanguard',
+                        wave INTEGER NOT NULL,
+                        score INTEGER NOT NULL,
+                        multiplier INTEGER NOT NULL,
+                        health REAL NOT NULL,
+                        max_health REAL NOT NULL,
+                        shield REAL NOT NULL,
+                        max_shield REAL NOT NULL,
+                        laser_level INTEGER NOT NULL,
+                        kills INTEGER NOT NULL,
+                        sector_mode TEXT NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        PRIMARY KEY (player_id, slot_id)
+                    )
+                    """
+                )
 
             cur.execute(
                 """
                 CREATE TABLE IF NOT EXISTS high_scores (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    player_id TEXT NOT NULL DEFAULT '',
                     pilot_name TEXT NOT NULL,
                     selected_jet TEXT NOT NULL DEFAULT 'vanguard',
                     score INTEGER NOT NULL,
@@ -152,29 +437,50 @@ def init_db() -> None:
                 """
             )
             ensure_column(cur, "high_scores", "selected_jet", "TEXT NOT NULL DEFAULT 'vanguard'")
+            ensure_column(cur, "high_scores", "player_id", "TEXT NOT NULL DEFAULT ''")
 
-            cur.execute("SELECT id FROM pilot_profile WHERE id = 1")
-            if cur.fetchone() is None:
-                cur.execute(
-                    """
-                    INSERT INTO pilot_profile (
-                        id, pilot_name, selected_jet, high_score, best_wave, total_kills, total_runs,
-                        credits, hull_upgrade, shield_upgrade, laser_upgrade, updated_at
-                    ) VALUES (1, 'VANGUARD-01', 'vanguard', 0, 1, 0, 0, 0, 0, 0, 0, ?)
-                    """,
-                    (utc_now_iso(),),
-                )
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_save_slots_player ON save_slots(player_id)")
+            cur.execute("CREATE INDEX IF NOT EXISTS idx_high_scores_rank ON high_scores(score DESC, wave DESC)")
             conn.commit()
         finally:
             conn.close()
 
 
-def fetch_full_state() -> dict:
+def ensure_player_profile(cur: sqlite3.Cursor, player_id: str) -> None:
+    cur.execute("SELECT 1 FROM pilot_profile WHERE player_id = ?", (player_id,))
+    if cur.fetchone() is None:
+        cur.execute(
+            """
+            INSERT INTO pilot_profile (
+                player_id, pilot_name, selected_jet, selected_skin, selected_trail,
+                unlocked_skins_json, unlocked_trails_json, unlocked_mods_json, equipped_mods_json,
+                high_score, best_wave, total_kills, total_runs, credits,
+                hull_upgrade, shield_upgrade, laser_upgrade, updated_at
+            ) VALUES (?, 'VANGUARD-01', 'vanguard', 'factory', 'jet_default', '["factory"]', '["jet_default"]', '[]', '[]', 0, 1, 0, 0, 0, 0, 0, 0, ?)
+            """,
+            (player_id, utc_now_iso()),
+        )
+
+
+def fetch_full_state(player_id: str) -> dict:
     with DB_LOCK:
         conn = get_conn()
         try:
             cur = conn.cursor()
-            cur.execute("SELECT * FROM pilot_profile WHERE id = 1")
+            ensure_player_profile(cur, player_id)
+            conn.commit()
+
+            cur.execute(
+                """
+                SELECT rowid AS id, pilot_name, selected_jet, selected_skin, selected_trail,
+                       unlocked_skins_json, unlocked_trails_json, unlocked_mods_json, equipped_mods_json,
+                       high_score, best_wave, total_kills, total_runs, credits,
+                       hull_upgrade, shield_upgrade, laser_upgrade, updated_at
+                FROM pilot_profile
+                WHERE player_id = ?
+                """,
+                (player_id,),
+            )
             profile_row = cur.fetchone()
             profile = dict(profile_row) if profile_row else {}
             if profile:
@@ -200,8 +506,10 @@ def fetch_full_state() -> dict:
                 SELECT slot_id, pilot_name, selected_jet, wave, score, multiplier, health, max_health,
                        shield, max_shield, laser_level, kills, sector_mode, payload_json, updated_at
                 FROM save_slots
+                WHERE player_id = ?
                 ORDER BY updated_at DESC
-                """
+                """,
+                (player_id,),
             )
             slots = []
             for row in cur.fetchall():
@@ -212,6 +520,7 @@ def fetch_full_state() -> dict:
                     item["payload"] = {}
                 slots.append(item)
 
+            # Shared global leaderboard — never expose player_id
             cur.execute(
                 """
                 SELECT id, pilot_name, selected_jet, score, wave, kills, max_multiplier, accuracy, created_at
@@ -231,7 +540,7 @@ def fetch_full_state() -> dict:
 
 
 class SaveStateHandler(BaseHTTPRequestHandler):
-    server_version = "VanguardPythonSaveServer/2.0"
+    server_version = "VanguardPythonSaveServer/3.0"
 
     def log_message(self, format: str, *args) -> None:
         pass
@@ -245,440 +554,525 @@ class SaveStateHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def get_player_id(self) -> str:
+        raw = (self.headers.get("X-Player-Id") or "").strip()
+        if not raw or not PLAYER_ID_RE.match(raw):
+            raise BadRequestError("Missing or invalid X-Player-Id header", 400)
+        return raw
+
     def read_json_body(self) -> dict:
-        length = int(self.headers.get("Content-Length", "0"))
-        if length <= 0:
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            length = int(raw_len)
+        except ValueError as exc:
+            raise BadRequestError("Invalid Content-Length header", 400) from exc
+        if length < 0:
+            raise BadRequestError("Invalid Content-Length header", 400)
+        if length > MAX_REQUEST_BYTES:
+            raise BadRequestError("Request payload too large", 413)
+        if length == 0:
             return {}
         raw = self.rfile.read(length)
-        return json.loads(raw.decode("utf-8"))
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except Exception as exc:
+            raise BadRequestError(f"Invalid JSON payload: {exc}", 400) from exc
+        if not isinstance(parsed, dict):
+            raise BadRequestError("JSON body must be an object", 400)
+        return parsed
 
     def do_GET(self) -> None:
-        parsed = urlparse(self.path)
-        path = parsed.path
-        query = parse_qs(parsed.query)
+        try:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            query = parse_qs(parsed.query)
 
-        if path == "/api/health":
-            self.send_json(
-                200,
-                {
-                    "ok": True,
-                    "backend": "python3-sqlite",
-                    "python_version": sys.version.split()[0],
-                    "db_path": os.path.basename(DB_PATH),
-                },
-            )
-            return
+            if path == "/api/health":
+                self.send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "backend": "python3-sqlite",
+                        "python_version": sys.version.split()[0],
+                        "db_path": os.path.basename(DB_PATH),
+                    },
+                )
+                return
 
-        if path == "/api/state":
-            self.send_json(200, fetch_full_state())
-            return
+            if path == "/api/state":
+                player_id = self.get_player_id()
+                self.send_json(200, fetch_full_state(player_id))
+                return
 
-        if path == "/api/load":
-            slot_id = query.get("slot", ["autosave"])[0]
-            with DB_LOCK:
-                conn = get_conn()
-                try:
-                    cur = conn.cursor()
-                    cur.execute("SELECT * FROM save_slots WHERE slot_id = ?", (slot_id,))
-                    row = cur.fetchone()
-                    if row is None:
-                        self.send_json(404, {"error": f"Save slot '{slot_id}' not found"})
-                        return
-                    data = dict(row)
-                    data["payload"] = json.loads(data.pop("payload_json"))
-                    self.send_json(200, {"slot": data})
-                finally:
-                    conn.close()
-            return
+            if path == "/api/load":
+                player_id = self.get_player_id()
+                slot_id = parse_slot_id(query.get("slot", ["autosave"])[0])
+                with DB_LOCK:
+                    conn = get_conn()
+                    try:
+                        cur = conn.cursor()
+                        cur.execute(
+                            """
+                            SELECT slot_id, pilot_name, selected_jet, wave, score, multiplier,
+                                   health, max_health, shield, max_shield, laser_level, kills,
+                                   sector_mode, payload_json, updated_at
+                            FROM save_slots
+                            WHERE player_id = ? AND slot_id = ?
+                            """,
+                            (player_id, slot_id),
+                        )
+                        row = cur.fetchone()
+                        if row is None:
+                            self.send_json(404, {"error": f"Save slot '{slot_id}' not found"})
+                            return
+                        data = dict(row)
+                        try:
+                            data["payload"] = json.loads(data.pop("payload_json"))
+                        except Exception:
+                            data["payload"] = {}
+                        self.send_json(200, {"slot": data})
+                    finally:
+                        conn.close()
+                return
 
-        self.send_json(404, {"error": "Not found"})
+            self.send_json(404, {"error": "Not found"})
+        except BadRequestError as exc:
+            self.send_json(exc.status, {"error": str(exc)})
+        except Exception:
+            self.send_json(500, {"error": "Internal server error"})
 
     def do_POST(self) -> None:
-        parsed = urlparse(self.path)
-        path = parsed.path
-
         try:
+            parsed = urlparse(self.path)
+            path = parsed.path
+            player_id = self.get_player_id()
             body = self.read_json_body()
-        except Exception as exc:
-            self.send_json(400, {"error": f"Invalid JSON payload: {exc}"})
-            return
 
-        if path == "/api/save":
-            slot_id = str(body.get("slot_id") or "autosave")[:32]
-            pilot_name = str(body.get("pilot_name") or "VANGUARD-01")[:24]
-            selected_jet = str(body.get("selected_jet") or "vanguard")
-            if selected_jet not in VALID_JETS:
-                selected_jet = "vanguard"
-            wave = max(1, min(30, int(body.get("wave", 1))))
-            score = max(0, int(body.get("score", 0)))
-            multiplier = max(1, int(body.get("multiplier", 1)))
-            health = float(body.get("health", 100))
-            max_health = float(body.get("max_health", 100))
-            shield = float(body.get("shield", 100))
-            max_shield = float(body.get("max_shield", 100))
-            laser_level = max(1, int(body.get("laser_level", 1)))
-            kills = max(0, int(body.get("kills", 0)))
-            sector_mode = str(body.get("sector_mode") or "emerald_trench")[:32]
-            payload = body.get("payload") or {}
-            now = utc_now_iso()
+            if path == "/api/save":
+                slot_id = parse_slot_id(body.get("slot_id"))
+                pilot_name = parse_pilot_name(body.get("pilot_name"))
+                selected_jet = parse_jet_id(body.get("selected_jet"))
+                wave = parse_int(body.get("wave"), "wave", default=1, min_val=1, max_val=MAX_WAVE, clamp=True)
+                score = parse_int(body.get("score"), "score", default=0, min_val=0, max_val=MAX_SCORE_PER_RUN)
+                multiplier = parse_int(
+                    body.get("multiplier"), "multiplier", default=1, min_val=1, max_val=MAX_MULTIPLIER, clamp=True
+                )
+                health = parse_float(body.get("health"), "health", default=100.0, min_val=0.0, max_val=MAX_STAT_VALUE, clamp=True)
+                max_health = parse_float(
+                    body.get("max_health"), "max_health", default=100.0, min_val=1.0, max_val=MAX_STAT_VALUE, clamp=True
+                )
+                shield = parse_float(body.get("shield"), "shield", default=100.0, min_val=0.0, max_val=MAX_STAT_VALUE, clamp=True)
+                max_shield = parse_float(
+                    body.get("max_shield"), "max_shield", default=100.0, min_val=1.0, max_val=MAX_STAT_VALUE, clamp=True
+                )
+                laser_level = parse_int(
+                    body.get("laser_level"), "laser_level", default=1, min_val=1, max_val=MAX_LASER_LEVEL, clamp=True
+                )
+                kills = parse_int(body.get("kills"), "kills", default=0, min_val=0, max_val=MAX_KILLS_PER_RUN)
+                sector_mode = parse_sector_mode(body.get("sector_mode"))
+                payload = body.get("payload")
+                if payload is None:
+                    payload = {}
+                if not isinstance(payload, dict):
+                    raise BadRequestError("Field 'payload' must be an object")
+                payload_json = json.dumps(payload)
+                if len(payload_json.encode("utf-8")) > MAX_CHECKPOINT_JSON_BYTES:
+                    raise BadRequestError("Checkpoint payload too large", 413)
+                now = utc_now_iso()
 
-            with DB_LOCK:
-                conn = get_conn()
-                try:
-                    cur = conn.cursor()
-                    cur.execute(
-                        """
-                        INSERT INTO save_slots (
-                            slot_id, pilot_name, selected_jet, wave, score, multiplier,
-                            health, max_health, shield, max_shield,
-                            laser_level, kills, sector_mode, payload_json, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(slot_id) DO UPDATE SET
-                            pilot_name = excluded.pilot_name,
-                            selected_jet = excluded.selected_jet,
-                            wave = excluded.wave,
-                            score = excluded.score,
-                            multiplier = excluded.multiplier,
-                            health = excluded.health,
-                            max_health = excluded.max_health,
-                            shield = excluded.shield,
-                            max_shield = excluded.max_shield,
-                            laser_level = excluded.laser_level,
-                            kills = excluded.kills,
-                            sector_mode = excluded.sector_mode,
-                            payload_json = excluded.payload_json,
-                            updated_at = excluded.updated_at
-                        """,
-                        (
-                            slot_id,
-                            pilot_name,
-                            selected_jet,
-                            wave,
-                            score,
-                            multiplier,
-                            health,
-                            max_health,
-                            shield,
-                            max_shield,
-                            laser_level,
-                            kills,
-                            sector_mode,
-                            json.dumps(payload),
-                            now,
-                        ),
-                    )
-                    cur.execute(
-                        """
-                        UPDATE pilot_profile
-                        SET pilot_name = ?,
-                            selected_jet = ?,
-                            high_score = MAX(high_score, ?),
-                            best_wave = MAX(best_wave, ?),
-                            updated_at = ?
-                        WHERE id = 1
-                        """,
-                        (pilot_name, selected_jet, score, wave, now),
-                    )
-                    conn.commit()
-                finally:
-                    conn.close()
-
-            self.send_json(200, {"ok": True, "slot_id": slot_id, "updated_at": now, "state": fetch_full_state()})
-            return
-
-        if path == "/api/score":
-            pilot_name = str(body.get("pilot_name") or "VANGUARD-01")[:24]
-            selected_jet = str(body.get("selected_jet") or "vanguard")
-            if selected_jet not in VALID_JETS:
-                selected_jet = "vanguard"
-            score = max(0, int(body.get("score", 0)))
-            wave = max(1, min(30, int(body.get("wave", 1))))
-            kills = max(0, int(body.get("kills", 0)))
-            max_multiplier = max(1, int(body.get("max_multiplier", 1)))
-            accuracy = max(0.0, min(100.0, float(body.get("accuracy", 0.0))))
-            earned_credits = max(15, score // 220 + kills * 6 + wave * 25)
-            clear_autosave = bool(body.get("clear_autosave", False))
-            now = utc_now_iso()
-
-            with DB_LOCK:
-                conn = get_conn()
-                try:
-                    cur = conn.cursor()
-                    cur.execute(
-                        """
-                        INSERT INTO high_scores (
-                            pilot_name, selected_jet, score, wave, kills, max_multiplier, accuracy, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (pilot_name, selected_jet, score, wave, kills, max_multiplier, accuracy, now),
-                    )
-                    cur.execute(
-                        """
-                        UPDATE pilot_profile
-                        SET pilot_name = ?,
-                            selected_jet = ?,
-                            high_score = MAX(high_score, ?),
-                            best_wave = MAX(best_wave, ?),
-                            total_kills = total_kills + ?,
-                            total_runs = total_runs + 1,
-                            credits = credits + ?,
-                            updated_at = ?
-                        WHERE id = 1
-                        """,
-                        (pilot_name, selected_jet, score, wave, kills, earned_credits, now),
-                    )
-                    if clear_autosave:
-                        cur.execute("DELETE FROM save_slots WHERE slot_id = 'autosave'")
-                    conn.commit()
-                finally:
-                    conn.close()
-
-            self.send_json(200, {"ok": True, "earned_credits": earned_credits, "state": fetch_full_state()})
-            return
-
-        if path == "/api/upgrade":
-            upgrade_type = str(body.get("type") or "")
-            if upgrade_type not in ("hull_upgrade", "shield_upgrade", "laser_upgrade"):
-                self.send_json(400, {"error": "Invalid upgrade type"})
-                return
-
-            with DB_LOCK:
-                conn = get_conn()
-                try:
-                    cur = conn.cursor()
-                    cur.execute("SELECT * FROM pilot_profile WHERE id = 1")
-                    profile = dict(cur.fetchone())
-                    current_lvl = int(profile[upgrade_type])
-                    max_lvl = 5
-                    if current_lvl >= max_lvl:
-                        self.send_json(400, {"error": "Maximum upgrade tier reached"})
-                        return
-                    cost = 120 * (current_lvl + 1)
-                    if int(profile["credits"]) < cost:
-                        self.send_json(400, {"error": f"Need {cost} credits"})
-                        return
-
-                    cur.execute(
-                        f"""
-                        UPDATE pilot_profile
-                        SET {upgrade_type} = {upgrade_type} + 1,
-                            credits = credits - ?,
-                            updated_at = ?
-                        WHERE id = 1
-                        """,
-                        (cost, utc_now_iso()),
-                    )
-                    conn.commit()
-                finally:
-                    conn.close()
-
-            self.send_json(200, {"ok": True, "state": fetch_full_state()})
-            return
-
-        if path == "/api/jet":
-            jet_id = str(body.get("jet_id") or "vanguard")
-            if jet_id not in VALID_JETS:
-                self.send_json(400, {"error": "Unknown jet id"})
-                return
-            with DB_LOCK:
-                conn = get_conn()
-                try:
-                    cur = conn.cursor()
-                    cur.execute(
-                        "UPDATE pilot_profile SET selected_jet = ?, updated_at = ? WHERE id = 1",
-                        (jet_id, utc_now_iso()),
-                    )
-                    conn.commit()
-                finally:
-                    conn.close()
-            self.send_json(200, {"ok": True, "state": fetch_full_state()})
-            return
-
-        if path == "/api/pilot":
-            pilot_name = str(body.get("pilot_name") or "VANGUARD-01").strip()[:24] or "VANGUARD-01"
-            with DB_LOCK:
-                conn = get_conn()
-                try:
-                    cur = conn.cursor()
-                    cur.execute(
-                        "UPDATE pilot_profile SET pilot_name = ?, updated_at = ? WHERE id = 1",
-                        (pilot_name, utc_now_iso()),
-                    )
-                    conn.commit()
-                finally:
-                    conn.close()
-            self.send_json(200, {"ok": True, "state": fetch_full_state()})
-            return
-
-        if path == "/api/revive":
-            revive_cost = 1000
-            with DB_LOCK:
-                conn = get_conn()
-                try:
-                    cur = conn.cursor()
-                    cur.execute("SELECT credits FROM pilot_profile WHERE id = 1")
-                    row = cur.fetchone()
-                    current_credits = int(row["credits"]) if row else 0
-                    if current_credits < revive_cost:
-                        self.send_json(
-                            400,
-                            {
-                                "error": f"Need {revive_cost} credits to continue (current: {current_credits})"
-                            },
+                with DB_LOCK:
+                    conn = get_conn()
+                    try:
+                        cur = conn.cursor()
+                        ensure_player_profile(cur, player_id)
+                        cur.execute(
+                            """
+                            INSERT INTO save_slots (
+                                player_id, slot_id, pilot_name, selected_jet, wave, score, multiplier,
+                                health, max_health, shield, max_shield,
+                                laser_level, kills, sector_mode, payload_json, updated_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(player_id, slot_id) DO UPDATE SET
+                                pilot_name = excluded.pilot_name,
+                                selected_jet = excluded.selected_jet,
+                                wave = excluded.wave,
+                                score = excluded.score,
+                                multiplier = excluded.multiplier,
+                                health = excluded.health,
+                                max_health = excluded.max_health,
+                                shield = excluded.shield,
+                                max_shield = excluded.max_shield,
+                                laser_level = excluded.laser_level,
+                                kills = excluded.kills,
+                                sector_mode = excluded.sector_mode,
+                                payload_json = excluded.payload_json,
+                                updated_at = excluded.updated_at
+                            """,
+                            (
+                                player_id,
+                                slot_id,
+                                pilot_name,
+                                selected_jet,
+                                wave,
+                                score,
+                                multiplier,
+                                health,
+                                max_health,
+                                shield,
+                                max_shield,
+                                laser_level,
+                                kills,
+                                sector_mode,
+                                payload_json,
+                                now,
+                            ),
                         )
-                        return
+                        cur.execute(
+                            """
+                            UPDATE pilot_profile
+                            SET pilot_name = ?,
+                                selected_jet = ?,
+                                high_score = MAX(high_score, ?),
+                                best_wave = MAX(best_wave, ?),
+                                updated_at = ?
+                            WHERE player_id = ?
+                            """,
+                            (pilot_name, selected_jet, score, wave, now, player_id),
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
 
-                    cur.execute(
-                        "UPDATE pilot_profile SET credits = credits - ?, updated_at = ? WHERE id = 1",
-                        (revive_cost, utc_now_iso()),
-                    )
-                    conn.commit()
-                finally:
-                    conn.close()
-
-            self.send_json(200, {"ok": True, "cost": revive_cost, "state": fetch_full_state()})
-            return
-
-        if path == "/api/cosmetic":
-            kind = str(body.get("kind") or "")
-            item_id = str(body.get("id") or "")
-            if kind == "skin" and item_id in SKIN_COSTS:
-                cost = SKIN_COSTS[item_id]
-                unlocked_col = "unlocked_skins_json"
-                selected_col = "selected_skin"
-                default_list = ["factory"]
-            elif kind == "trail" and item_id in TRAIL_COSTS:
-                cost = TRAIL_COSTS[item_id]
-                unlocked_col = "unlocked_trails_json"
-                selected_col = "selected_trail"
-                default_list = ["jet_default"]
-            else:
-                self.send_json(400, {"error": "Unknown cosmetic kind or id"})
+                self.send_json(
+                    200,
+                    {"ok": True, "slot_id": slot_id, "updated_at": now, "state": fetch_full_state(player_id)},
+                )
                 return
 
-            with DB_LOCK:
-                conn = get_conn()
-                try:
-                    cur = conn.cursor()
-                    cur.execute("SELECT * FROM pilot_profile WHERE id = 1")
-                    profile = dict(cur.fetchone())
+            if path == "/api/score":
+                pilot_name = parse_pilot_name(body.get("pilot_name"))
+                selected_jet = parse_jet_id(body.get("selected_jet"))
+                score = parse_int(body.get("score"), "score", default=0, min_val=0, max_val=MAX_SCORE_PER_RUN)
+                wave = parse_int(body.get("wave"), "wave", default=1, min_val=1, max_val=MAX_WAVE)
+                kills = parse_int(body.get("kills"), "kills", default=0, min_val=0, max_val=MAX_KILLS_PER_RUN)
+                max_multiplier = parse_int(
+                    body.get("max_multiplier"), "max_multiplier", default=1, min_val=1, max_val=MAX_MULTIPLIER, clamp=True
+                )
+                accuracy = parse_float(
+                    body.get("accuracy"), "accuracy", default=0.0, min_val=0.0, max_val=100.0, clamp=True
+                )
+                max_plausible_score = min(MAX_SCORE_PER_RUN, 50_000 + wave * 45_000 + kills * 5_000)
+                if score > max_plausible_score:
+                    raise BadRequestError("Submitted score exceeds plausible limits for wave and kills", 400)
+
+                now_mono = time.monotonic()
+                with RATE_LOCK:
+                    prev = LAST_SCORE_SUBMIT_AT.get(player_id, 0.0)
+                    if now_mono - prev < SCORE_COOLDOWN_SECONDS:
+                        raise BadRequestError("Score submitted too quickly; please wait a moment", 429)
+                    LAST_SCORE_SUBMIT_AT[player_id] = now_mono
+
+                raw_credits = max(15, score // 220 + kills * 6 + wave * 25)
+                earned_credits = min(MAX_CREDITS_PER_RUN, raw_credits)
+                clear_autosave = parse_bool(body.get("clear_autosave"), default=False)
+                now = utc_now_iso()
+
+                with DB_LOCK:
+                    conn = get_conn()
                     try:
-                        unlocked = json.loads(profile.get(unlocked_col) or "[]")
-                        if not isinstance(unlocked, list):
+                        cur = conn.cursor()
+                        ensure_player_profile(cur, player_id)
+                        cur.execute(
+                            """
+                            INSERT INTO high_scores (
+                                player_id, pilot_name, selected_jet, score, wave, kills, max_multiplier, accuracy, created_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (player_id, pilot_name, selected_jet, score, wave, kills, max_multiplier, accuracy, now),
+                        )
+                        cur.execute(
+                            """
+                            UPDATE pilot_profile
+                            SET pilot_name = ?,
+                                selected_jet = ?,
+                                high_score = MAX(high_score, ?),
+                                best_wave = MAX(best_wave, ?),
+                                total_kills = total_kills + ?,
+                                total_runs = total_runs + 1,
+                                credits = credits + ?,
+                                updated_at = ?
+                            WHERE player_id = ?
+                            """,
+                            (pilot_name, selected_jet, score, wave, kills, earned_credits, now, player_id),
+                        )
+                        if clear_autosave:
+                            cur.execute(
+                                "DELETE FROM save_slots WHERE player_id = ? AND slot_id = 'autosave'",
+                                (player_id,),
+                            )
+                        conn.commit()
+                    finally:
+                        conn.close()
+
+                self.send_json(
+                    200,
+                    {"ok": True, "earned_credits": earned_credits, "state": fetch_full_state(player_id)},
+                )
+                return
+
+            if path == "/api/upgrade":
+                upgrade_type = str(body.get("type") or "")
+                col = VALID_UPGRADES.get(upgrade_type)
+                if col is None:
+                    raise BadRequestError("Invalid upgrade type")
+
+                with DB_LOCK:
+                    conn = get_conn()
+                    try:
+                        cur = conn.cursor()
+                        ensure_player_profile(cur, player_id)
+                        cur.execute("SELECT * FROM pilot_profile WHERE player_id = ?", (player_id,))
+                        profile = dict(cur.fetchone())
+                        current_lvl = int(profile[col])
+                        max_lvl = 5
+                        if current_lvl >= max_lvl:
+                            raise BadRequestError("Maximum upgrade tier reached")
+                        cost = 120 * (current_lvl + 1)
+                        if int(profile["credits"]) < cost:
+                            raise BadRequestError(f"Need {cost} credits")
+
+                        cur.execute(
+                            f"""
+                            UPDATE pilot_profile
+                            SET {col} = {col} + 1,
+                                credits = credits - ?,
+                                updated_at = ?
+                            WHERE player_id = ?
+                            """,
+                            (cost, utc_now_iso(), player_id),
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
+
+                self.send_json(200, {"ok": True, "state": fetch_full_state(player_id)})
+                return
+
+            if path == "/api/jet":
+                raw_jet = body.get("jet_id")
+                if not isinstance(raw_jet, str) or raw_jet.strip() not in VALID_JETS:
+                    raise BadRequestError("Unknown jet id")
+                jet_id = raw_jet.strip()
+                with DB_LOCK:
+                    conn = get_conn()
+                    try:
+                        cur = conn.cursor()
+                        ensure_player_profile(cur, player_id)
+                        cur.execute(
+                            "UPDATE pilot_profile SET selected_jet = ?, updated_at = ? WHERE player_id = ?",
+                            (jet_id, utc_now_iso(), player_id),
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
+                self.send_json(200, {"ok": True, "state": fetch_full_state(player_id)})
+                return
+
+            if path == "/api/pilot":
+                pilot_name = parse_pilot_name(body.get("pilot_name"))
+                with DB_LOCK:
+                    conn = get_conn()
+                    try:
+                        cur = conn.cursor()
+                        ensure_player_profile(cur, player_id)
+                        cur.execute(
+                            "UPDATE pilot_profile SET pilot_name = ?, updated_at = ? WHERE player_id = ?",
+                            (pilot_name, utc_now_iso(), player_id),
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
+                self.send_json(200, {"ok": True, "state": fetch_full_state(player_id)})
+                return
+
+            if path == "/api/revive":
+                revive_cost = 1000
+                with DB_LOCK:
+                    conn = get_conn()
+                    try:
+                        cur = conn.cursor()
+                        ensure_player_profile(cur, player_id)
+                        cur.execute("SELECT credits FROM pilot_profile WHERE player_id = ?", (player_id,))
+                        row = cur.fetchone()
+                        current_credits = int(row["credits"]) if row else 0
+                        if current_credits < revive_cost:
+                            raise BadRequestError(
+                                f"Need {revive_cost} credits to continue (current: {current_credits})"
+                            )
+
+                        cur.execute(
+                            "UPDATE pilot_profile SET credits = credits - ?, updated_at = ? WHERE player_id = ?",
+                            (revive_cost, utc_now_iso(), player_id),
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
+
+                self.send_json(200, {"ok": True, "cost": revive_cost, "state": fetch_full_state(player_id)})
+                return
+
+            if path == "/api/cosmetic":
+                kind = body.get("kind")
+                item_id = body.get("id")
+                if not isinstance(kind, str) or not isinstance(item_id, str):
+                    raise BadRequestError("Fields 'kind' and 'id' must be strings")
+                if kind == "skin" and item_id in SKIN_COSTS:
+                    cost = SKIN_COSTS[item_id]
+                    unlocked_col = "unlocked_skins_json"
+                    selected_col = "selected_skin"
+                    default_list = ["factory"]
+                elif kind == "trail" and item_id in TRAIL_COSTS:
+                    cost = TRAIL_COSTS[item_id]
+                    unlocked_col = "unlocked_trails_json"
+                    selected_col = "selected_trail"
+                    default_list = ["jet_default"]
+                else:
+                    raise BadRequestError("Unknown cosmetic kind or id")
+
+                with DB_LOCK:
+                    conn = get_conn()
+                    try:
+                        cur = conn.cursor()
+                        ensure_player_profile(cur, player_id)
+                        cur.execute("SELECT * FROM pilot_profile WHERE player_id = ?", (player_id,))
+                        profile = dict(cur.fetchone())
+                        try:
+                            unlocked = json.loads(profile.get(unlocked_col) or "[]")
+                            if not isinstance(unlocked, list):
+                                unlocked = list(default_list)
+                        except Exception:
                             unlocked = list(default_list)
-                    except Exception:
-                        unlocked = list(default_list)
 
-                    credits_left = int(profile["credits"])
-                    if item_id not in unlocked:
-                        if credits_left < cost:
-                            self.send_json(400, {"error": f"Need {cost} credits"})
-                            return
-                        credits_left -= cost
-                        unlocked.append(item_id)
+                        credits_left = int(profile["credits"])
+                        if item_id not in unlocked:
+                            if credits_left < cost:
+                                raise BadRequestError(f"Need {cost} credits")
+                            credits_left -= cost
+                            unlocked.append(item_id)
 
-                    cur.execute(
-                        f"""
-                        UPDATE pilot_profile
-                        SET {selected_col} = ?,
-                            {unlocked_col} = ?,
-                            credits = ?,
-                            updated_at = ?
-                        WHERE id = 1
-                        """,
-                        (item_id, json.dumps(unlocked), credits_left, utc_now_iso()),
-                    )
-                    conn.commit()
-                finally:
-                    conn.close()
+                        cur.execute(
+                            f"""
+                            UPDATE pilot_profile
+                            SET {selected_col} = ?,
+                                {unlocked_col} = ?,
+                                credits = ?,
+                                updated_at = ?
+                            WHERE player_id = ?
+                            """,
+                            (item_id, json.dumps(unlocked), credits_left, utc_now_iso(), player_id),
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
 
-            self.send_json(200, {"ok": True, "state": fetch_full_state()})
-            return
-
-        if path == "/api/mod":
-            mod_id = str(body.get("mod_id") or "")
-            action = str(body.get("action") or "toggle")
-            if mod_id not in MOD_COSTS:
-                self.send_json(400, {"error": "Unknown cyber-mod id"})
+                self.send_json(200, {"ok": True, "state": fetch_full_state(player_id)})
                 return
 
-            with DB_LOCK:
-                conn = get_conn()
-                try:
-                    cur = conn.cursor()
-                    cur.execute("SELECT * FROM pilot_profile WHERE id = 1")
-                    profile = dict(cur.fetchone())
+            if path == "/api/mod":
+                mod_id = body.get("mod_id")
+                action = body.get("action") or "toggle"
+                if not isinstance(mod_id, str) or mod_id not in MOD_COSTS:
+                    raise BadRequestError("Unknown cyber-mod id")
+                if not isinstance(action, str) or action not in ("buy", "toggle"):
+                    raise BadRequestError("Invalid cyber-mod action")
+
+                with DB_LOCK:
+                    conn = get_conn()
                     try:
-                        unlocked = json.loads(profile.get("unlocked_mods_json") or "[]")
-                        if not isinstance(unlocked, list):
+                        cur = conn.cursor()
+                        ensure_player_profile(cur, player_id)
+                        cur.execute("SELECT * FROM pilot_profile WHERE player_id = ?", (player_id,))
+                        profile = dict(cur.fetchone())
+                        try:
+                            unlocked = json.loads(profile.get("unlocked_mods_json") or "[]")
+                            if not isinstance(unlocked, list):
+                                unlocked = []
+                        except Exception:
                             unlocked = []
-                    except Exception:
-                        unlocked = []
-                    try:
-                        equipped = json.loads(profile.get("equipped_mods_json") or "[]")
-                        if not isinstance(equipped, list):
+                        try:
+                            equipped = json.loads(profile.get("equipped_mods_json") or "[]")
+                            if not isinstance(equipped, list):
+                                equipped = []
+                        except Exception:
                             equipped = []
-                    except Exception:
-                        equipped = []
 
-                    credits_left = int(profile["credits"])
-                    if mod_id not in unlocked:
-                        cost = MOD_COSTS[mod_id]
-                        if credits_left < cost:
-                            self.send_json(400, {"error": f"Need {cost} credits"})
-                            return
-                        credits_left -= cost
-                        unlocked.append(mod_id)
-                        if len(equipped) < 2:
-                            equipped.append(mod_id)
-                    elif action == "toggle":
-                        if mod_id in equipped:
-                            equipped = [m for m in equipped if m != mod_id]
-                        else:
-                            if len(equipped) >= 2:
-                                equipped.pop(0)
-                            equipped.append(mod_id)
+                        credits_left = int(profile["credits"])
+                        if mod_id not in unlocked:
+                            cost = MOD_COSTS[mod_id]
+                            if credits_left < cost:
+                                raise BadRequestError(f"Need {cost} credits")
+                            credits_left -= cost
+                            unlocked.append(mod_id)
+                            if len(equipped) < 2:
+                                equipped.append(mod_id)
+                        elif action == "toggle":
+                            if mod_id in equipped:
+                                equipped = [m for m in equipped if m != mod_id]
+                            else:
+                                if len(equipped) >= 2:
+                                    equipped.pop(0)
+                                equipped.append(mod_id)
 
-                    cur.execute(
-                        """
-                        UPDATE pilot_profile
-                        SET unlocked_mods_json = ?,
-                            equipped_mods_json = ?,
-                            credits = ?,
-                            updated_at = ?
-                        WHERE id = 1
-                        """,
-                        (json.dumps(unlocked), json.dumps(equipped), credits_left, utc_now_iso()),
-                    )
-                    conn.commit()
-                finally:
-                    conn.close()
+                        cur.execute(
+                            """
+                            UPDATE pilot_profile
+                            SET unlocked_mods_json = ?,
+                                equipped_mods_json = ?,
+                                credits = ?,
+                                updated_at = ?
+                            WHERE player_id = ?
+                            """,
+                            (json.dumps(unlocked), json.dumps(equipped), credits_left, utc_now_iso(), player_id),
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
 
-            self.send_json(200, {"ok": True, "state": fetch_full_state()})
-            return
+                self.send_json(200, {"ok": True, "state": fetch_full_state(player_id)})
+                return
 
-        self.send_json(404, {"error": "Not found"})
+            self.send_json(404, {"error": "Not found"})
+        except BadRequestError as exc:
+            self.send_json(exc.status, {"error": str(exc)})
+        except Exception:
+            self.send_json(500, {"error": "Internal server error"})
 
     def do_DELETE(self) -> None:
-        parsed = urlparse(self.path)
-        if parsed.path == "/api/save":
-            query = parse_qs(parsed.query)
-            slot_id = query.get("slot", [""])[0]
-            if not slot_id:
-                self.send_json(400, {"error": "Missing slot query param"})
+        try:
+            parsed = urlparse(self.path)
+            if parsed.path == "/api/save":
+                player_id = self.get_player_id()
+                query = parse_qs(parsed.query)
+                slot_id = parse_slot_id(query.get("slot", [None])[0], fallback=None)
+                with DB_LOCK:
+                    conn = get_conn()
+                    try:
+                        cur = conn.cursor()
+                        cur.execute(
+                            "DELETE FROM save_slots WHERE player_id = ? AND slot_id = ?",
+                            (player_id, slot_id),
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
+                self.send_json(200, {"ok": True, "state": fetch_full_state(player_id)})
                 return
-            with DB_LOCK:
-                conn = get_conn()
-                try:
-                    cur = conn.cursor()
-                    cur.execute("DELETE FROM save_slots WHERE slot_id = ?", (slot_id,))
-                    conn.commit()
-                finally:
-                    conn.close()
-            self.send_json(200, {"ok": True, "state": fetch_full_state()})
-            return
 
-        self.send_json(404, {"error": "Not found"})
+            self.send_json(404, {"error": "Not found"})
+        except BadRequestError as exc:
+            self.send_json(exc.status, {"error": str(exc)})
+        except Exception:
+            self.send_json(500, {"error": "Internal server error"})
 
 
 def main() -> None:

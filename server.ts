@@ -61,17 +61,33 @@ async function createServer(): Promise<void> {
   const httpServer = http.createServer(app);
   const closeCoopWs = attachCoopWebSocketServer(httpServer);
   app.use(express.json({ limit: '1mb' }));
+  app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.parse.failed') {
+      res.status(400).json({ error: 'Invalid JSON payload' });
+      return;
+    }
+    if (err && typeof err === 'object' && 'type' in err && (err as { type?: string }).type === 'entity.too.large') {
+      res.status(413).json({ error: 'Request payload too large' });
+      return;
+    }
+    next(err);
+  });
 
   // Proxy all /api/* requests directly to the Python SQLite backend
   app.use('/api', async (req, res) => {
     const targetUrl = `${PYTHON_URL}${req.originalUrl}`;
     try {
       const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
+      const upstreamHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      const rawPlayerId = req.headers['x-player-id'];
+      if (typeof rawPlayerId === 'string' && rawPlayerId.trim()) {
+        upstreamHeaders['X-Player-Id'] = rawPlayerId.trim();
+      }
       const upstream = await fetch(targetUrl, {
         method: req.method,
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers: upstreamHeaders,
         body: hasBody ? JSON.stringify(req.body ?? {}) : undefined,
       });
 

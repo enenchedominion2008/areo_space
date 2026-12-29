@@ -17,6 +17,7 @@ import { GameModals, type ModalTab } from './components/GameModals';
 import { TutorialOverlay } from './components/TutorialOverlay';
 import { useOnlineStatus } from './hooks/useOnlineStatus';
 import { SpaceShooterEngine } from './game/engine';
+import { loadGraphicsQuality, type GraphicsQuality } from './game/graphics';
 import type {
   CoopMatchEndPayload,
   OpenRoomListing,
@@ -158,6 +159,7 @@ export default function App() {
   const [backendStatus, setBackendStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(() => loadGraphicsQuality());
   const [touchMode, setTouchMode] = useState<boolean>(() => detectTouchDevice());
   const [lastRunCredits, setLastRunCredits] = useState<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -550,6 +552,14 @@ export default function App() {
 
   const handlePause = useCallback(() => {
     engineRef.current?.setPaused(true);
+  }, []);
+
+  const handleToggleGraphicsQuality = useCallback(() => {
+    setGraphicsQuality((prev) => {
+      const next: GraphicsQuality = prev === 'high' ? 'low' : 'high';
+      engineRef.current?.setGraphicsQuality(next);
+      return next;
+    });
   }, []);
 
   const handleOpenTutorials = useCallback(() => {
@@ -1028,6 +1038,8 @@ export default function App() {
         onReviveWithCredits={handleReviveWithCredits}
         onReturnToTitle={handleReturnToTitle}
         onOpenTutorials={handleOpenTutorials}
+        graphicsQuality={graphicsQuality}
+        onToggleGraphicsQuality={handleToggleGraphicsQuality}
         suppressPauseModal={tutorialMode !== 'inactive'}
         wsStatus={wsStatus}
         coopRoom={coopRoom}

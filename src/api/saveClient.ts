@@ -12,6 +12,36 @@ import {
 } from '../game/types';
 
 const OFFLINE_CACHE_KEY = 'vanguard_vector_offline_state_v1';
+const PLAYER_ID_KEY = 'player_id';
+
+function generateFallbackPlayerId(): string {
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i++) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function getOrCreatePlayerId(): string {
+  if (typeof window === 'undefined') return 'server-side-default';
+  try {
+    let playerId = window.localStorage.getItem(PLAYER_ID_KEY);
+    if (!playerId || !/^[a-zA-Z0-9_-]{8,64}$/.test(playerId)) {
+      playerId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : generateFallbackPlayerId();
+      window.localStorage.setItem(PLAYER_ID_KEY, playerId);
+    }
+    return playerId;
+  } catch {
+    return generateFallbackPlayerId();
+  }
+}
 
 function createDefaultState(): BackendState {
   return {
@@ -69,10 +99,12 @@ class HttpStatusError extends Error {
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const playerId = getOrCreatePlayerId();
   const res = await fetch(url, {
     ...init,
     headers: {
       'Content-Type': 'application/json',
+      'X-Player-Id': playerId,
       ...(init?.headers ?? {}),
     },
   });

@@ -1,5 +1,16 @@
 import * as THREE from 'three';
 import { ARENA_THEMES, type ArenaThemeId } from './types';
+import {
+  applyRadialRingUvs,
+  createAtmosphereMaterial,
+  createDeepStarTexture,
+  createNebulaSkyMaterial,
+  createPlanetaryRingTexture,
+  createRichPlanetTextures,
+  createTrenchFloorTextures,
+  createTrenchWallTextures,
+  type EnvPbrSet,
+} from './envTextures';
 
 interface CanyonBlock {
   mesh: THREE.Group;
@@ -19,37 +30,40 @@ const _bossWireTint = new THREE.Color(0xff4d6d);
 const _bossStripTint = new THREE.Color(0xfbbf24);
 
 /**
- * 15-Arena 3D Cyberpunk & Cosmic Environment with 4 dynamic terrain/side-block modes
- * ('structure' | 'city' | 'waves' | 'void'), orbital celestial landmarks,
- * smooth arena cross-fades, and smooth boss-fight scene transitions.
+ * 15-Arena 3D Cinematic Sci-Fi Environment with 4 dynamic terrain/side-block modes
+ * ('structure' | 'city' | 'waves' | 'void'), detailed metal trench plating with pipes/vents/windows,
+ * textured planets with atmosphere halos & soft rings, deep starfield, and faint nebula sky dome.
  */
 export class CyberTrenchEnvironment {
   public readonly group = new THREE.Group();
   private scene: THREE.Scene;
   private maxAniso: number;
-  private floorGridTexture: THREE.CanvasTexture;
-  private wallTexture: THREE.CanvasTexture;
+  private floorPbr: EnvPbrSet;
+  private wallPbr: EnvPbrSet;
   private cityFacadeTexture: THREE.CanvasTexture;
+  private starTexture: THREE.CanvasTexture;
 
   // Floor & trench rails (fade out cleanly in 'waves' and 'void' modes)
   private floorBaseMesh: THREE.Mesh;
   private floorGridMesh: THREE.Mesh;
   private floorRailMeshes: THREE.Mesh[] = [];
-  private floorBaseMat: THREE.MeshBasicMaterial;
+  private floorBaseMat: THREE.MeshStandardMaterial;
   private floorGridMat: THREE.MeshBasicMaterial;
-  private railMat: THREE.MeshBasicMaterial;
+  private railMat: THREE.MeshStandardMaterial;
   private floorConduitMat: THREE.MeshBasicMaterial;
   private floorAlpha = 1;
 
-  // Mode 1: Normal industrial cyberpunk canyon structures
+  // Mode 1: Detailed Industrial Metal Trench Structures
   private structureGroup = new THREE.Group();
   private structureSolidMat: THREE.MeshStandardMaterial;
+  private structurePipeMat: THREE.MeshStandardMaterial;
+  private structureTrimMat: THREE.MeshStandardMaterial;
   private structureWireMat: THREE.LineBasicMaterial;
   private structureNeonMat: THREE.MeshBasicMaterial;
   private canyonBlocks: CanyonBlock[] = [];
   private structureAlpha = 1;
 
-  // Mode 2: Towering cyberpunk megacity skyscrapers & skyways
+  // Mode 2: Towering Cyberpunk Megacity Skyscrapers & Skyways
   private cityGroup = new THREE.Group();
   private cityBuildingMat: THREE.MeshStandardMaterial;
   private cityWireMat: THREE.LineBasicMaterial;
@@ -57,7 +71,7 @@ export class CyberTrenchEnvironment {
   private cityBlocks: CanyonBlock[] = [];
   private cityAlpha = 0;
 
-  // Mode 3: Animated 3D cyber-waves floor + sculpted flanking wave-crest ridges
+  // Mode 3: Animated 3D Cyber-Waves floor + sculpted flanking wave-crest ridges
   private waveGroup = new THREE.Group();
   private waveGeo: THREE.PlaneGeometry;
   private waveSurfaceMat: THREE.MeshStandardMaterial;
@@ -70,8 +84,10 @@ export class CyberTrenchEnvironment {
   private wavePhase = 0;
 
   private tunnelArches: THREE.Mesh[] = [];
-  private tunnelArchMat: THREE.MeshBasicMaterial;
+  private tunnelArchMat: THREE.MeshStandardMaterial;
   private stars: THREE.Points;
+  private farStars: THREE.Points;
+  private nebulaMat: THREE.ShaderMaterial;
   private tunnelOpacity = 0;
   private bossBlend = 0;
   private chaseDim = 0;
@@ -92,94 +108,140 @@ export class CyberTrenchEnvironment {
 
     const initialTheme = ARENA_THEMES[this.targetThemeId];
 
-    // Grayscale cyber-grid masks tinted smoothly at runtime for zero-hitch arena transitions
-    this.floorGridTexture = this.createGridMaskTexture(4, 4, true);
-    this.floorGridTexture.repeat.set(16, 54);
-    this.floorGridTexture.anisotropy = this.maxAniso;
-
-    this.wallTexture = this.createGridMaskTexture(2, 2, false);
-    this.wallTexture.repeat.set(2, 2);
-    this.wallTexture.anisotropy = this.maxAniso;
+    // ─── Cached Offline Procedural PBR Maps ──────────────────────────────────────
+    this.floorPbr = createTrenchFloorTextures(this.maxAniso);
+    this.wallPbr = createTrenchWallTextures(this.maxAniso);
+    this.starTexture = createDeepStarTexture();
 
     this.cityFacadeTexture = this.createCityFacadeTexture();
     this.cityFacadeTexture.repeat.set(2, 4);
     this.cityFacadeTexture.anisotropy = this.maxAniso;
 
-    // ─── Under-ship Trench Floor & Rails ─────────────────────────────────────────
+    // ─── Deep-Space Faint Nebula Sky Dome ────────────────────────────────────────
+    this.nebulaMat = createNebulaSkyMaterial(initialTheme.wireHex, initialTheme.cliffEmissiveHex);
+    const nebulaDome = new THREE.Mesh(new THREE.SphereGeometry(285, 32, 20), this.nebulaMat);
+    nebulaDome.position.set(0, 0, -40);
+    this.group.add(nebulaDome);
+
+    // ─── Under-ship Metal Trench Deck & Coolant Rails ────────────────────────────
     const floorGeo = new THREE.PlaneGeometry(54, 320);
-    this.floorBaseMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(initialTheme.floorBgColor),
+    this.floorBaseMat = new THREE.MeshStandardMaterial({
+      map: this.floorPbr.map,
+      bumpMap: this.floorPbr.bumpMap,
+      bumpScale: 0.14,
+      roughnessMap: this.floorPbr.roughnessMap,
+      emissiveMap: this.floorPbr.emissiveMap,
+      emissive: new THREE.Color(initialTheme.gridColor),
+      emissiveIntensity: 0.38,
+      color: new THREE.Color(0x94a3b8),
+      metalness: 0.78,
+      roughness: 0.68,
+      envMapIntensity: 1.25,
       transparent: true,
       opacity: 1,
     });
     this.floorBaseMesh = new THREE.Mesh(floorGeo, this.floorBaseMat);
     this.floorBaseMesh.rotation.x = -Math.PI / 2;
     this.floorBaseMesh.position.set(0, -7.84, -65);
+    this.floorBaseMesh.receiveShadow = true;
     this.group.add(this.floorBaseMesh);
 
+    // Subtle thin recessed guidance seam strip (replaces bright green additive grid demo)
+    const centerStripGeo = new THREE.PlaneGeometry(0.45, 320);
     this.floorGridMat = new THREE.MeshBasicMaterial({
-      map: this.floorGridTexture,
       color: new THREE.Color(initialTheme.gridColor),
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.16,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
-    this.floorGridMesh = new THREE.Mesh(floorGeo, this.floorGridMat);
+    this.floorGridMesh = new THREE.Mesh(centerStripGeo, this.floorGridMat);
     this.floorGridMesh.rotation.x = -Math.PI / 2;
     this.floorGridMesh.position.set(0, -7.8, -65);
     this.group.add(this.floorGridMesh);
 
-    // Dual-layer Glowing Cyber Trench Rails
-    this.railMat = new THREE.MeshBasicMaterial({
-      color: initialTheme.wireHex,
+    // Heavy Machined Side Deck Guide Rails & Pressurized Coolant Pipes
+    this.railMat = new THREE.MeshStandardMaterial({
+      color: 0x475569,
+      metalness: 0.86,
+      roughness: 0.36,
+      envMapIntensity: 1.35,
       transparent: true,
-      opacity: 0.72,
+      opacity: 1,
     });
     this.floorConduitMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(initialTheme.gridColor),
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.42,
     });
     for (const xPos of [-13.5, 13.5]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 320), this.railMat);
-      rail.position.set(xPos, -7.66, -65);
+      const sign = Math.sign(xPos);
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.34, 320), this.railMat);
+      rail.position.set(xPos, -7.67, -65);
       this.group.add(rail);
       this.floorRailMeshes.push(rail);
 
-      const outerConduit = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 320), this.floorConduitMat);
-      outerConduit.position.set(xPos + Math.sign(xPos) * 0.75, -7.52, -65);
+      const sidePipe = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.28, 320, 10), this.railMat);
+      sidePipe.rotation.x = Math.PI / 2;
+      sidePipe.position.set(xPos + sign * 1.15, -7.45, -65);
+      this.group.add(sidePipe);
+      this.floorRailMeshes.push(sidePipe);
+
+      const outerConduit = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 320), this.floorConduitMat);
+      outerConduit.position.set(xPos - sign * 0.28, -7.48, -65);
       this.group.add(outerConduit);
       this.floorRailMeshes.push(outerConduit);
     }
 
-    // ─── Mode 1: Normal Cyberpunk Trench Structures ──────────────────────────────
+    // ─── Mode 1: Detailed Industrial Metal Trench Structures ─────────────────────
     this.structureSolidMat = new THREE.MeshStandardMaterial({
-      map: this.wallTexture,
-      color: initialTheme.cliffColorHex,
-      emissive: initialTheme.cliffEmissiveHex,
-      emissiveIntensity: 0.85,
-      roughness: 0.52,
-      metalness: 0.42,
+      map: this.wallPbr.map,
+      bumpMap: this.wallPbr.bumpMap,
+      bumpScale: 0.16,
+      roughnessMap: this.wallPbr.roughnessMap,
+      emissiveMap: this.wallPbr.emissiveMap,
+      color: 0xaab4c0,
+      emissive: new THREE.Color(0xfff1d6),
+      emissiveIntensity: 0.62,
+      roughness: 0.62,
+      metalness: 0.74,
+      envMapIntensity: 1.25,
+      transparent: true,
+      opacity: 1,
+    });
+    this.structurePipeMat = new THREE.MeshStandardMaterial({
+      color: 0x3b4452,
+      metalness: 0.88,
+      roughness: 0.34,
+      envMapIntensity: 1.4,
+      transparent: true,
+      opacity: 1,
+    });
+    this.structureTrimMat = new THREE.MeshStandardMaterial({
+      color: 0x202731,
+      metalness: 0.78,
+      roughness: 0.48,
+      envMapIntensity: 1.1,
       transparent: true,
       opacity: 1,
     });
     this.structureWireMat = new THREE.LineBasicMaterial({
       color: initialTheme.wireHex,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.12,
     });
     this.structureNeonMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(initialTheme.gridColor),
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.56,
     });
 
     for (let i = 0; i < this.blockPairs; i++) {
       const z = 66 - i * this.blockSpacing;
       const cluster = this.createCanyonPair(
         this.structureSolidMat,
-        this.structureWireMat,
+        this.structurePipeMat,
+        this.structureTrimMat,
         this.structureNeonMat,
         i
       );
@@ -195,9 +257,10 @@ export class CyberTrenchEnvironment {
       emissiveMap: this.cityFacadeTexture,
       color: initialTheme.cliffColorHex,
       emissive: new THREE.Color(initialTheme.gridColor),
-      emissiveIntensity: 0.92,
-      roughness: 0.42,
-      metalness: 0.62,
+      emissiveIntensity: 0.42,
+      roughness: 0.34,
+      metalness: 0.78,
+      envMapIntensity: 1.35,
       transparent: true,
       opacity: 0,
       depthWrite: false,
@@ -228,10 +291,10 @@ export class CyberTrenchEnvironment {
     this.waveSurfaceMat = new THREE.MeshStandardMaterial({
       color: initialTheme.cliffColorHex,
       emissive: initialTheme.cliffEmissiveHex,
-      emissiveIntensity: 0.42,
-      roughness: 0.58,
-      metalness: 0.32,
-      envMapIntensity: 0.42,
+      emissiveIntensity: 0.34,
+      roughness: 0.42,
+      metalness: 0.68,
+      envMapIntensity: 1.15,
       transparent: true,
       opacity: 0,
       depthWrite: false,
@@ -258,10 +321,10 @@ export class CyberTrenchEnvironment {
     this.waveCrestSolidMat = new THREE.MeshStandardMaterial({
       color: initialTheme.cliffColorHex,
       emissive: initialTheme.cliffEmissiveHex,
-      emissiveIntensity: 0.46,
-      roughness: 0.54,
-      metalness: 0.34,
-      envMapIntensity: 0.45,
+      emissiveIntensity: 0.32,
+      roughness: 0.42,
+      metalness: 0.66,
+      envMapIntensity: 1.15,
       transparent: true,
       opacity: 0,
       depthWrite: false,
@@ -292,14 +355,16 @@ export class CyberTrenchEnvironment {
     this.waveGroup.visible = false;
     this.group.add(this.waveGroup);
 
-    // ─── Hyper-Tunnel Arches ─────────────────────────────────────────────────────
-    this.tunnelArchMat = new THREE.MeshBasicMaterial({
-      color: initialTheme.wireHex,
+    // ─── Machined Industrial Steel Tunnel Rib Arches (no wireframe!) ─────────────
+    this.tunnelArchMat = new THREE.MeshStandardMaterial({
+      color: 0x3b4554,
+      metalness: 0.85,
+      roughness: 0.4,
+      envMapIntensity: 1.25,
       transparent: true,
       opacity: 0,
-      wireframe: true,
     });
-    const archGeo = new THREE.TorusGeometry(16.8, 0.28, 4, 22, Math.PI);
+    const archGeo = new THREE.TorusGeometry(16.8, 0.42, 6, 26, Math.PI);
     for (let i = 0; i < this.blockPairs; i++) {
       const arch = new THREE.Mesh(archGeo, this.tunnelArchMat);
       arch.position.set(0, -1.5, 64 - i * this.blockSpacing);
@@ -336,7 +401,11 @@ export class CyberTrenchEnvironment {
         const mat = (obj as THREE.Mesh).material as
           | (THREE.Material & { opacity: number; transparent: boolean })
           | undefined;
-        if (mat && typeof mat.opacity === 'number') {
+        if (!mat) return;
+        if (mat instanceof THREE.ShaderMaterial && mat.uniforms?.uOpacity) {
+          mat.transparent = true;
+          entries.push({ mat, baseOpacity: mat.uniforms.uOpacity.value as number });
+        } else if (typeof mat.opacity === 'number') {
           const baseOpacity = mat.opacity;
           mat.transparent = true;
           entries.push({ mat, baseOpacity });
@@ -347,93 +416,131 @@ export class CyberTrenchEnvironment {
       this.celestialAlphas[key] = isInitial ? 1 : 0;
       g.visible = isInitial;
       if (!isInitial) {
-        for (const e of entries) e.mat.opacity = 0;
+        for (const e of entries) {
+          if (e.mat instanceof THREE.ShaderMaterial && e.mat.uniforms?.uOpacity) {
+            e.mat.uniforms.uOpacity.value = 0;
+          } else {
+            e.mat.opacity = 0;
+          }
+        }
       }
       this.group.add(g);
     });
 
-    // Full-360° Deep-Space Starfield (includes deep abyss stars below the ship for 'void' mode)
-    const starCount = 1450;
-    const starPos = new Float32Array(starCount * 3);
-    const starCol = new Float32Array(starCount * 3);
-    const color = new THREE.Color();
+    // ─── Dual-Layer Deep-Space Soft Pinpoint Starfield ───────────────────────────
+    const buildStarLayer = (
+      count: number,
+      minR: number,
+      maxR: number,
+      size: number,
+      opacity: number,
+      includeAbyss: boolean
+    ): THREE.Points => {
+      const pos = new Float32Array(count * 3);
+      const col = new Float32Array(count * 3);
+      const c = new THREE.Color();
 
-    for (let i = 0; i < starCount; i++) {
-      if (i < 1100) {
-        const angle = Math.random() * Math.PI * 2;
-        const radius = 20 + Math.random() * 88;
-        starPos[i * 3] = Math.cos(angle) * radius;
-        starPos[i * 3 + 1] = Math.sin(angle) * radius * 0.78 + 4;
-      } else {
-        // Dedicated under-ship abyss stars visible when floor fades into cosmic void
-        starPos[i * 3] = (Math.random() - 0.5) * 140;
-        starPos[i * 3 + 1] = -11 - Math.random() * 54;
+      for (let i = 0; i < count; i++) {
+        if (!includeAbyss || i < Math.floor(count * 0.78)) {
+          const angle = Math.random() * Math.PI * 2;
+          const radius = minR + Math.random() * (maxR - minR);
+          pos[i * 3] = Math.cos(angle) * radius;
+          pos[i * 3 + 1] = Math.sin(angle) * radius * 0.8 + 4;
+        } else {
+          pos[i * 3] = (Math.random() - 0.5) * 150;
+          pos[i * 3 + 1] = -11 - Math.random() * 58;
+        }
+        pos[i * 3 + 2] = -Math.random() * 270 + 80;
+
+        // Authentic stellar color temperatures (cool blue-white, pure white, soft warm gold)
+        const tint = Math.random();
+        if (tint < 0.45) c.setHex(0xeef6ff);
+        else if (tint < 0.72) c.setHex(0xbfdbfe);
+        else if (tint < 0.88) c.setHex(0xfef3c7);
+        else c.setHex(0xfed7aa);
+
+        const lum = 0.55 + Math.random() * 0.45;
+        col[i * 3] = c.r * lum;
+        col[i * 3 + 1] = c.g * lum;
+        col[i * 3 + 2] = c.b * lum;
       }
-      starPos[i * 3 + 2] = -Math.random() * 270 + 80;
 
-      const tint = Math.random();
-      if (tint < 0.55) color.setHex(0xe0f2fe);
-      else if (tint < 0.78) color.setHex(0x6ee7b7);
-      else if (tint < 0.9) color.setHex(0xf0abfc);
-      else color.setHex(0xfde047);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+      const mat = new THREE.PointsMaterial({
+        map: this.starTexture,
+        size,
+        vertexColors: true,
+        transparent: true,
+        opacity,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        sizeAttenuation: true,
+        fog: false,
+      });
+      return new THREE.Points(geo, mat);
+    };
 
-      starCol[i * 3] = color.r;
-      starCol[i * 3 + 1] = color.g;
-      starCol[i * 3 + 2] = color.b;
-    }
-
-    const starGeo = new THREE.BufferGeometry();
-    starGeo.setAttribute('position', new THREE.BufferAttribute(starPos, 3));
-    starGeo.setAttribute('color', new THREE.BufferAttribute(starCol, 3));
-    const starMat = new THREE.PointsMaterial({
-      size: 0.48,
-      vertexColors: true,
-      transparent: true,
-      opacity: 0.92,
-      sizeAttenuation: true,
-    });
-    this.stars = new THREE.Points(starGeo, starMat);
+    this.stars = buildStarLayer(1400, 22, 108, 0.78, 0.92, true);
     this.group.add(this.stars);
+
+    this.farStars = buildStarLayer(950, 95, 220, 1.05, 0.65, false);
+    this.group.add(this.farStars);
+  }
+
+  private createRichPlanetMesh(
+    radius: number,
+    baseHex: string,
+    bandHex1: string,
+    bandHex2: string,
+    style: 'gas' | 'rocky' | 'ice' | 'volcanic',
+    atmoHex: number,
+    seed: number,
+    options?: { atmoIntensity?: number; emissiveHex?: number; emissiveIntensity?: number; roughness?: number }
+  ): THREE.Group {
+    const wrapper = new THREE.Group();
+    const { map, bumpMap } = createRichPlanetTextures(baseHex, bandHex1, bandHex2, style, this.maxAniso, seed);
+    const body = new THREE.Mesh(
+      new THREE.SphereGeometry(radius, 36, 26),
+      new THREE.MeshStandardMaterial({
+        map,
+        bumpMap,
+        bumpScale: style === 'gas' ? 0.14 : 0.42,
+        roughness: options?.roughness ?? (style === 'ice' ? 0.44 : 0.82),
+        metalness: style === 'ice' ? 0.15 : 0.04,
+        emissive: options?.emissiveHex ?? 0x000000,
+        emissiveIntensity: options?.emissiveIntensity ?? 0.0,
+        fog: false,
+      })
+    );
+    wrapper.add(body);
+
+    const atmo = new THREE.Mesh(
+      new THREE.SphereGeometry(radius * 1.18, 28, 20),
+      createAtmosphereMaterial(atmoHex, options?.atmoIntensity ?? 0.78)
+    );
+    wrapper.add(atmo);
+    return wrapper;
+  }
+
+  private createSoftRingMesh(innerR: number, outerR: number, hexColor: string, opacity: number, seed = 42): THREE.Mesh {
+    const geo = new THREE.RingGeometry(innerR, outerR, 72, 1);
+    applyRadialRingUvs(geo, innerR, outerR);
+    const tex = createPlanetaryRingTexture(hexColor, seed);
+    const mat = new THREE.MeshBasicMaterial({
+      map: tex,
+      transparent: true,
+      opacity,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      fog: false,
+    });
+    return new THREE.Mesh(geo, mat);
   }
 
   private createPlanetTexture(baseHex: string, bandHex1: string, bandHex2: string): THREE.CanvasTexture {
-    const w = 512;
-    const h = 256;
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext('2d')!;
-
-    ctx.fillStyle = baseHex;
-    ctx.fillRect(0, 0, w, h);
-
-    for (let y = 0; y < h; y += 6) {
-      const wave = Math.sin(y * 0.08) * 0.5 + 0.5;
-      ctx.fillStyle = wave > 0.5 ? bandHex1 : bandHex2;
-      ctx.globalAlpha = 0.25 + wave * 0.35;
-      ctx.fillRect(0, y, w, 4 + (y % 5));
-    }
-
-    ctx.globalAlpha = 0.25;
-    for (let i = 0; i < 45; i++) {
-      ctx.fillStyle = i % 2 === 0 ? bandHex1 : '#ffffff';
-      ctx.beginPath();
-      ctx.ellipse(
-        Math.random() * w,
-        Math.random() * h,
-        12 + Math.random() * 38,
-        4 + Math.random() * 10,
-        0,
-        0,
-        Math.PI * 2
-      );
-      ctx.fill();
-    }
-
-    const tex = new THREE.CanvasTexture(canvas);
-    tex.colorSpace = THREE.SRGBColorSpace;
-    tex.anisotropy = this.maxAniso;
-    return tex;
+    return createRichPlanetTextures(baseHex, bandHex1, bandHex2, 'gas', this.maxAniso, 101).map;
   }
 
   private createGlowSprite(hexColor: string, size: number, opacity = 0.75): THREE.Sprite {
@@ -465,41 +572,35 @@ export class CyberTrenchEnvironment {
   private buildEmeraldCelestials(): THREE.Group {
     const g = new THREE.Group();
 
-    const planetTex = this.createPlanetTexture('#064e3b', '#10b981', '#34d399');
-    const planet = new THREE.Mesh(
-      new THREE.SphereGeometry(24, 32, 24),
-      new THREE.MeshStandardMaterial({
-        map: planetTex,
-        roughness: 0.75,
-        metalness: 0.05,
-        emissive: 0x052e23,
-        emissiveIntensity: 0.45,
-        fog: false,
-      })
+    const planet = this.createRichPlanetMesh(
+      24,
+      '#0b3b34',
+      '#1e7a69',
+      '#68c7a9',
+      'gas',
+      0x4ade80,
+      101,
+      { atmoIntensity: 0.72, emissiveHex: 0x052820, emissiveIntensity: 0.25 }
     );
     planet.position.set(-28, 24, -145);
     g.add(planet);
     this.animatedBodies.push({ obj: planet, speedY: 0.04 });
 
-    const ring = new THREE.Mesh(
-      new THREE.RingGeometry(30, 44, 64),
-      new THREE.MeshBasicMaterial({
-        color: 0x6ee7b7,
-        transparent: true,
-        opacity: 0.48,
-        side: THREE.DoubleSide,
-        fog: false,
-      })
-    );
+    const ring = this.createSoftRingMesh(30, 46, '#9ce7ce', 0.62, 102);
     ring.position.copy(planet.position);
     ring.rotation.x = Math.PI * 0.42;
     ring.rotation.y = 0.25;
     g.add(ring);
 
-    const moonTex = this.createPlanetTexture('#475569', '#94a3b8', '#cbd5e1');
-    const moon = new THREE.Mesh(
-      new THREE.SphereGeometry(7.5, 24, 18),
-      new THREE.MeshStandardMaterial({ map: moonTex, roughness: 0.85, fog: false })
+    const moon = this.createRichPlanetMesh(
+      7.5,
+      '#475569',
+      '#64748b',
+      '#cbd5e1',
+      'rocky',
+      0x94a3b8,
+      103,
+      { atmoIntensity: 0.28, roughness: 0.9 }
     );
     moon.position.set(34, 29, -128);
     g.add(moon);
@@ -568,10 +669,15 @@ export class CyberTrenchEnvironment {
     corona.position.copy(sun.position);
     g.add(corona);
 
-    const iceTex = this.createPlanetTexture('#0c4a6e', '#0284c7', '#7dd3fc');
-    const icePlanet = new THREE.Mesh(
-      new THREE.SphereGeometry(12, 24, 18),
-      new THREE.MeshStandardMaterial({ map: iceTex, roughness: 0.65, emissive: 0x075985, emissiveIntensity: 0.35, fog: false })
+    const icePlanet = this.createRichPlanetMesh(
+      12.5,
+      '#0c3e5e',
+      '#1e6fa3',
+      '#9ed5f5',
+      'ice',
+      0x60a5fa,
+      201,
+      { atmoIntensity: 0.65, emissiveHex: 0x063858, emissiveIntensity: 0.2 }
     );
     icePlanet.position.set(-40, 18, -125);
     g.add(icePlanet);
@@ -583,22 +689,26 @@ export class CyberTrenchEnvironment {
   private buildCryoPrismCelestials(): THREE.Group {
     const g = new THREE.Group();
 
-    // Pale Cyan Frozen Planet + Aurora Halo
-    const cryoTex = this.createPlanetTexture('#083344', '#06b6d4', '#cffafe');
-    const cryoPlanet = new THREE.Mesh(
-      new THREE.SphereGeometry(21, 30, 22),
-      new THREE.MeshStandardMaterial({
-        map: cryoTex,
-        roughness: 0.35,
-        metalness: 0.25,
-        emissive: 0x084c61,
-        emissiveIntensity: 0.4,
-        fog: false,
-      })
+    // Pale Cyan Frozen Planet + Atmospheric Halo & Soft Ice Ring
+    const cryoPlanet = this.createRichPlanetMesh(
+      21,
+      '#0e3a4d',
+      '#1d7a94',
+      '#d4f4ff',
+      'ice',
+      0x67e8f9,
+      301,
+      { atmoIntensity: 0.78, emissiveHex: 0x083a4d, emissiveIntensity: 0.24 }
     );
     cryoPlanet.position.set(28, 25, -142);
     g.add(cryoPlanet);
     this.animatedBodies.push({ obj: cryoPlanet, speedY: 0.05 });
+
+    const cryoRing = this.createSoftRingMesh(26, 38, '#bae6fd', 0.52, 302);
+    cryoRing.position.copy(cryoPlanet.position);
+    cryoRing.rotation.x = Math.PI * 0.44;
+    cryoRing.rotation.y = -0.22;
+    g.add(cryoRing);
 
     // Floating Crystalline Ice Octahedron Monoliths
     const prismMat = new THREE.MeshBasicMaterial({
@@ -642,16 +752,15 @@ export class CyberTrenchEnvironment {
     sunGlow.position.copy(redSun.position);
     g.add(sunGlow);
 
-    const lavaTex = this.createPlanetTexture('#1c0907', '#7f1d1d', '#f97316');
-    const darkMoon = new THREE.Mesh(
-      new THREE.SphereGeometry(17, 26, 20),
-      new THREE.MeshStandardMaterial({
-        map: lavaTex,
-        roughness: 0.8,
-        emissive: 0x7c2d12,
-        emissiveIntensity: 0.5,
-        fog: false,
-      })
+    const darkMoon = this.createRichPlanetMesh(
+      17,
+      '#1f0c0a',
+      '#5c1d13',
+      '#ea580c',
+      'volcanic',
+      0xf97316,
+      401,
+      { atmoIntensity: 0.74, emissiveHex: 0x5c1f0a, emissiveIntensity: 0.34, roughness: 0.85 }
     );
     darkMoon.position.set(8, 22, -130);
     g.add(darkMoon);
@@ -749,10 +858,15 @@ export class CyberTrenchEnvironment {
     coreGlow.position.copy(galaxy.position);
     g.add(coreGlow);
 
-    const mTex = this.createPlanetTexture('#3b0764', '#9333ea', '#f0abfc');
-    const moon1 = new THREE.Mesh(
-      new THREE.SphereGeometry(9, 24, 18),
-      new THREE.MeshStandardMaterial({ map: mTex, roughness: 0.7, emissive: 0x581c87, emissiveIntensity: 0.4, fog: false })
+    const moon1 = this.createRichPlanetMesh(
+      9.5,
+      '#2e104d',
+      '#6b21a8',
+      '#d8b4fe',
+      'gas',
+      0xc084fc,
+      501,
+      { atmoIntensity: 0.62, emissiveHex: 0x3b0764, emissiveIntensity: 0.24 }
     );
     moon1.position.set(-42, 16, -120);
     g.add(moon1);
@@ -815,16 +929,7 @@ export class CyberTrenchEnvironment {
     photonRing.position.copy(eventHorizon.position);
     g.add(photonRing);
 
-    const accretionDisk = new THREE.Mesh(
-      new THREE.RingGeometry(21, 46, 64),
-      new THREE.MeshBasicMaterial({
-        color: 0xf43f5e,
-        transparent: true,
-        opacity: 0.56,
-        side: THREE.DoubleSide,
-        fog: false,
-      })
-    );
+    const accretionDisk = this.createSoftRingMesh(21, 48, '#fb7185', 0.68, 601);
     accretionDisk.position.copy(eventHorizon.position);
     accretionDisk.rotation.x = Math.PI * 0.44;
     accretionDisk.rotation.y = 0.18;
@@ -857,10 +962,15 @@ export class CyberTrenchEnvironment {
       g.add(glow);
     }
 
-    const dysonTex = this.createPlanetTexture('#1c1917', '#78350f', '#f59e0b');
-    const dyson = new THREE.Mesh(
-      new THREE.SphereGeometry(19, 28, 22),
-      new THREE.MeshStandardMaterial({ map: dysonTex, roughness: 0.45, metalness: 0.6, fog: false })
+    const dyson = this.createRichPlanetMesh(
+      19,
+      '#241d17',
+      '#6b4423',
+      '#d97706',
+      'rocky',
+      0xf59e0b,
+      701,
+      { atmoIntensity: 0.52, roughness: 0.52 }
     );
     dyson.position.set(0, 21, -135);
     g.add(dyson);
@@ -890,16 +1000,15 @@ export class CyberTrenchEnvironment {
   private buildBiolumAbyssCelestials(): THREE.Group {
     const g = new THREE.Group();
 
-    const abyssTex = this.createPlanetTexture('#042f2e', '#0d9488', '#5eead4');
-    const abyssOrb = new THREE.Mesh(
-      new THREE.SphereGeometry(22, 28, 22),
-      new THREE.MeshStandardMaterial({
-        map: abyssTex,
-        roughness: 0.45,
-        emissive: 0x0f766e,
-        emissiveIntensity: 0.35,
-        fog: false,
-      })
+    const abyssOrb = this.createRichPlanetMesh(
+      22,
+      '#063233',
+      '#147d78',
+      '#7eeae0',
+      'gas',
+      0x2dd4bf,
+      801,
+      { atmoIntensity: 0.72, emissiveHex: 0x0a4a47, emissiveIntensity: 0.25 }
     );
     abyssOrb.position.set(-24, 24, -148);
     g.add(abyssOrb);
@@ -1205,57 +1314,104 @@ export class CyberTrenchEnvironment {
 
   private createCanyonPair(
     solidMat: THREE.Material,
-    wireMat: THREE.LineBasicMaterial,
-    neonStripMat: THREE.MeshBasicMaterial,
+    pipeMat: THREE.Material,
+    trimMat: THREE.Material,
+    markerMat: THREE.MeshBasicMaterial,
     seed: number
   ): THREE.Group {
     const pair = new THREE.Group();
+    const bayLen = this.blockSpacing - 0.5;
 
     for (const side of [-1, 1]) {
-      const h1 = 6 + ((seed * 7 + (side > 0 ? 3 : 1)) % 7);
-      const w1 = 8 + ((seed * 3) % 4);
-      const geo1 = new THREE.BoxGeometry(w1, h1, this.blockSpacing - 0.8);
+      const h1 = 6.5 + ((seed * 7 + (side > 0 ? 3 : 1)) % 7);
+      const w1 = 8.4 + ((seed * 3) % 4);
+      const innerFaceX = side * 16.5;
+
+      // Primary heavy armored metal trench wall block (textured with panels, louvers & tiny lit windows)
+      const geo1 = new THREE.BoxGeometry(w1, h1, bayLen);
       const block1 = new THREE.Mesh(geo1, solidMat);
       block1.position.set(side * (16.5 + w1 * 0.5), -7.8 + h1 * 0.5, 0);
       pair.add(block1);
 
-      const edges1 = new THREE.LineSegments(new THREE.EdgesGeometry(geo1), wireMat);
-      edges1.position.copy(block1.position);
-      pair.add(edges1);
+      // Sloped upper chamfered parapet cap along trench rim
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(w1 + 0.5, 0.55, bayLen), trimMat);
+      cap.position.set(block1.position.x - side * 0.15, -7.8 + h1 + 0.2, 0);
+      pair.add(cap);
 
-      // Glowing Cyberpunk Neon Rim Strip along canyon ledge
-      const ledgeStrip = new THREE.Mesh(
-        new THREE.BoxGeometry(0.24, 0.22, this.blockSpacing - 2.2),
-        neonStripMat
-      );
-      ledgeStrip.position.set(side * 16.45, -7.8 + h1 - 0.45, 0);
-      pair.add(ledgeStrip);
+      // Structural vertical I-beam buttress ribs framing every bay
+      for (const rz of [-bayLen * 0.42, 0, bayLen * 0.42]) {
+        const rib = new THREE.Mesh(new THREE.BoxGeometry(0.9, h1 + 0.3, 0.85), trimMat);
+        rib.position.set(innerFaceX - side * 0.22, -7.8 + h1 * 0.5, rz);
+        pair.add(rib);
+      }
 
+      // Twin horizontal pressurized coolant pipes running along inner trench wall with clamp collars
+      const pipeY1 = -5.6;
+      const pipeY2 = -4.25;
+      for (const [py, pr] of [
+        [pipeY1, 0.34],
+        [pipeY2, 0.22],
+      ]) {
+        const pipe = new THREE.Mesh(new THREE.CylinderGeometry(pr, pr, bayLen + 0.3, 10), pipeMat);
+        pipe.rotation.x = Math.PI / 2;
+        pipe.position.set(innerFaceX - side * 0.62, py, 0);
+        pair.add(pipe);
+
+        for (const cz of [-5.2, 5.2]) {
+          const collar = new THREE.Mesh(new THREE.TorusGeometry(pr + 0.06, 0.06, 6, 10), trimMat);
+          collar.position.set(innerFaceX - side * 0.62, py, cz);
+          pair.add(collar);
+        }
+      }
+
+      // Recessed exhaust vent grille housing on alternating bays
+      if ((seed + (side > 0 ? 1 : 0)) % 2 === 1) {
+        const ventFrame = new THREE.Mesh(new THREE.BoxGeometry(0.45, 2.2, 4.4), trimMat);
+        ventFrame.position.set(innerFaceX - side * 0.08, -7.8 + h1 * 0.68, 0);
+        pair.add(ventFrame);
+
+        for (let lv = -2; lv <= 2; lv++) {
+          const slat = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.14, 3.9), pipeMat);
+          slat.position.set(innerFaceX - side * 0.16, -7.8 + h1 * 0.68 + lv * 0.38, 0);
+          slat.rotation.z = side * 0.35;
+          pair.add(slat);
+        }
+      }
+
+      // Subtle pinprick runway marker lights along upper trench ledge (no neon wireframe walls)
+      for (const mz of [-4.5, 4.5]) {
+        const marker = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.12, 1.35), markerMat);
+        marker.position.set(innerFaceX - side * 0.34, -7.8 + h1 + 0.02, mz);
+        pair.add(marker);
+      }
+
+      // Secondary outer industrial superstructure tower with vents, steel trusses & comms mast
       if ((seed + (side > 0 ? 1 : 0)) % 2 === 0) {
         const h2 = 13 + ((seed * 5) % 9);
-        const geo2 = new THREE.BoxGeometry(6.5, h2, 8.5);
+        const geo2 = new THREE.BoxGeometry(6.8, h2, 8.8);
         const spire = new THREE.Mesh(geo2, solidMat);
         spire.position.set(side * 25.5, -7.8 + h2 * 0.5, -2);
         pair.add(spire);
 
-        const edges2 = new THREE.LineSegments(new THREE.EdgesGeometry(geo2), wireMat);
-        edges2.position.copy(spire.position);
-        pair.add(edges2);
+        // Stepped industrial roof cooling tower unit
+        const roofUnit = new THREE.Mesh(new THREE.BoxGeometry(4.4, 2.1, 5.2), trimMat);
+        roofUnit.position.set(spire.position.x, -7.8 + h2 + 1.0, -2);
+        pair.add(roofUnit);
 
-        // Glowing Cyberpunk Megastructure Window / Data Bands
-        for (let b = 0; b < 2; b++) {
-          const band = new THREE.Mesh(new THREE.BoxGeometry(6.62, 0.28, 8.62), neonStripMat);
-          band.position.set(spire.position.x, -7.8 + h2 * (0.55 + b * 0.26), -2);
-          pair.add(band);
+        // Vertical heavy steel structural corner braces
+        for (const bz of [-4.3, 4.3]) {
+          const brace = new THREE.Mesh(new THREE.BoxGeometry(0.65, h2, 0.65), trimMat);
+          brace.position.set(spire.position.x - side * 3.25, -7.8 + h2 * 0.5, -2 + bz);
+          pair.add(brace);
         }
 
-        // Tall Beacon Antenna Mast
-        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.14, 4.2, 6), solidMat);
-        mast.position.set(spire.position.x, -7.8 + h2 + 2.1, -2);
+        // Tall comms antenna mast & aviation strobe light
+        const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.16, 4.8, 8), pipeMat);
+        mast.position.set(spire.position.x, -7.8 + h2 + 4.2, -2);
         pair.add(mast);
 
-        const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.35, 8, 8), neonStripMat);
-        beacon.position.set(spire.position.x, -7.8 + h2 + 4.3, -2);
+        const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.26, 8, 8), markerMat);
+        beacon.position.set(spire.position.x, -7.8 + h2 + 6.7, -2);
         pair.add(beacon);
       }
     }
@@ -1433,14 +1589,22 @@ export class CyberTrenchEnvironment {
     }
     if (this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.color.lerp(_c1, colorLerp);
-      const targetFog = theme.fogDensity * (1 + this.bossBlend * 0.22);
+      const targetFog = Math.max(0.0085, theme.fogDensity * 1.18) * (1 + this.bossBlend * 0.25);
       this.scene.fog.density = THREE.MathUtils.damp(this.scene.fog.density, targetFog, 2.2, dt);
     }
 
-    _c1.set(theme.floorBgColor).lerp(_bossBgTint, this.bossBlend * 0.42);
+    // Subtle nebula dome tint tracks active sector palette without washing out deep space
+    _c2.setHex(theme.wireHex).lerp(_bossWireTint, this.bossBlend * 0.48);
+    this.nebulaMat.uniforms.uColorA.value.lerp(_c2.clone().multiplyScalar(0.38), colorLerp);
+    _c3.setHex(theme.cliffEmissiveHex).lerp(_bossBgTint, this.bossBlend * 0.55);
+    this.nebulaMat.uniforms.uColorB.value.lerp(_c3.clone().multiplyScalar(0.55), colorLerp);
+
+    // Subtle theme tint on metal deck plate reflections & pinprick edge lights (never bright green wash)
+    _c1.set(0x7c8a9c).lerp(new THREE.Color(theme.floorBgColor), 0.36).lerp(_bossBgTint, this.bossBlend * 0.32);
     this.floorBaseMat.color.lerp(_c1, colorLerp);
 
     _c1.set(theme.gridColor).lerp(_bossStripTint, this.bossBlend * 0.32);
+    this.floorBaseMat.emissive.lerp(_c1, colorLerp);
     this.floorGridMat.color.lerp(_c1, colorLerp);
     this.floorConduitMat.color.lerp(_c1, colorLerp);
     this.structureNeonMat.color.lerp(_c1, colorLerp);
@@ -1451,24 +1615,26 @@ export class CyberTrenchEnvironment {
     this.waveCrestNeonMat.color.lerp(_c3, colorLerp);
 
     _c2.setHex(theme.wireHex).lerp(_bossWireTint, this.bossBlend * 0.48);
-    this.railMat.color.lerp(_c2, colorLerp);
     this.structureWireMat.color.lerp(_c2, colorLerp);
     this.cityWireMat.color.lerp(_c2, colorLerp);
     this.waveCrestWireMat.color.lerp(_c2, colorLerp);
-    this.tunnelArchMat.color.lerp(_c2, colorLerp);
 
-    _c1.setHex(theme.cliffColorHex);
+    _c1.set(0x475569).lerp(new THREE.Color(theme.cliffColorHex), 0.25);
+    this.railMat.color.lerp(_c1, colorLerp);
+    this.tunnelArchMat.color.lerp(_c1, colorLerp);
+
+    _c1.set(0x8894a4).lerp(new THREE.Color(theme.cliffColorHex), 0.28);
     this.structureSolidMat.color.lerp(_c1, colorLerp);
+    _c1.setHex(theme.cliffColorHex);
     this.cityBuildingMat.color.lerp(_c1, colorLerp);
     this.waveSurfaceMat.color.lerp(_c1, colorLerp);
     this.waveCrestSolidMat.color.lerp(_c1, colorLerp);
 
     _c2.setHex(theme.cliffEmissiveHex).lerp(_bossBgTint, this.bossBlend * 0.45);
-    this.structureSolidMat.emissive.lerp(_c2, colorLerp);
     this.waveSurfaceMat.emissive.lerp(_c2, colorLerp);
     this.waveCrestSolidMat.emissive.lerp(_c2, colorLerp);
 
-    // City windows glow brightly in the active arena's neon accent color
+    // City windows glow cleanly in active arena accent color
     _c3.set(theme.gridColor).lerp(_bossStripTint, this.bossBlend * 0.38);
     this.cityBuildingMat.emissive.lerp(_c3, colorLerp);
 
@@ -1501,28 +1667,34 @@ export class CyberTrenchEnvironment {
     }
     this.floorBaseMat.opacity = this.floorAlpha;
     this.floorBaseMat.depthWrite = this.floorAlpha > 0.95;
-    this.floorGridMat.opacity = 0.92 * this.floorAlpha * (1 - this.chaseDim * 0.4);
-    this.railMat.opacity = 0.72 * this.floorAlpha;
-    this.floorConduitMat.opacity = 0.78 * this.floorAlpha * (1 - this.chaseDim * 0.3);
+    this.floorBaseMat.emissiveIntensity = 0.38 * this.floorAlpha * (1 - this.chaseDim * 0.35);
+    this.floorGridMat.opacity = 0.16 * this.floorAlpha * (1 - this.chaseDim * 0.4);
+    this.railMat.opacity = this.floorAlpha;
+    this.railMat.depthWrite = this.floorAlpha > 0.95;
+    this.floorConduitMat.opacity = 0.42 * this.floorAlpha * (1 - this.chaseDim * 0.3);
 
-    // Apply Mode 1: Normal Canyon Structure
+    // Apply Mode 1: Detailed Industrial Metal Trench Walls
     this.structureGroup.visible = this.structureAlpha > 0.008;
     if (this.structureGroup.visible) {
       this.structureGroup.position.y = (1 - this.structureAlpha) * -18;
       this.structureSolidMat.opacity = this.structureAlpha;
       this.structureSolidMat.depthWrite = this.structureAlpha > 0.95;
-      this.structureWireMat.opacity = 0.85 * this.structureAlpha;
-      this.structureNeonMat.opacity = 0.78 * this.structureAlpha;
+      this.structurePipeMat.opacity = this.structureAlpha;
+      this.structurePipeMat.depthWrite = this.structureAlpha > 0.95;
+      this.structureTrimMat.opacity = this.structureAlpha;
+      this.structureTrimMat.depthWrite = this.structureAlpha > 0.95;
+      this.structureWireMat.opacity = 0.12 * this.structureAlpha;
+      this.structureNeonMat.opacity = 0.56 * this.structureAlpha;
     }
 
-    // Apply Mode 2: Megacity Skyscrapers
+    // Apply Mode 2: Megacity Skyscrapers (subtle structural rim, crisp illuminated glass windows)
     this.cityGroup.visible = this.cityAlpha > 0.008;
     if (this.cityGroup.visible) {
       this.cityGroup.position.y = (1 - this.cityAlpha) * -24;
       this.cityBuildingMat.opacity = this.cityAlpha;
       this.cityBuildingMat.depthWrite = this.cityAlpha > 0.95;
-      this.cityWireMat.opacity = 0.72 * this.cityAlpha;
-      this.cityNeonMat.opacity = 0.88 * this.cityAlpha;
+      this.cityWireMat.opacity = 0.14 * this.cityAlpha;
+      this.cityNeonMat.opacity = 0.62 * this.cityAlpha;
     }
 
     // Apply Mode 3: Animated 3D Cyber-Waves + Crest Ridges (softened glow during boss/chase camera)
@@ -1531,15 +1703,15 @@ export class CyberTrenchEnvironment {
     if (this.waveGroup.visible) {
       const waveGlowMult = (1 - this.bossBlend * 0.25) * (1 - this.chaseDim * 0.5);
       this.waveGroup.position.y = (1 - this.waveAlpha) * -14;
-      this.waveSurfaceMat.opacity = 0.88 * this.waveAlpha;
+      this.waveSurfaceMat.opacity = 0.9 * this.waveAlpha;
       this.waveSurfaceMat.depthWrite = this.waveAlpha > 0.95;
-      this.waveSurfaceMat.emissiveIntensity = 0.42 * waveGlowMult;
-      this.waveWireMat.opacity = 0.48 * this.waveAlpha * waveGlowMult;
+      this.waveSurfaceMat.emissiveIntensity = 0.34 * waveGlowMult;
+      this.waveWireMat.opacity = 0.22 * this.waveAlpha * waveGlowMult;
       this.waveCrestSolidMat.opacity = 0.94 * this.waveAlpha;
       this.waveCrestSolidMat.depthWrite = this.waveAlpha > 0.95;
-      this.waveCrestSolidMat.emissiveIntensity = 0.46 * waveGlowMult;
-      this.waveCrestWireMat.opacity = 0.64 * this.waveAlpha * waveGlowMult;
-      this.waveCrestNeonMat.opacity = 0.66 * this.waveAlpha * waveGlowMult;
+      this.waveCrestSolidMat.emissiveIntensity = 0.32 * waveGlowMult;
+      this.waveCrestWireMat.opacity = 0.18 * this.waveAlpha * waveGlowMult;
+      this.waveCrestNeonMat.opacity = 0.45 * this.waveAlpha * waveGlowMult;
 
       // Deform wave terrain vertices smoothly (calmer trough under flight lane, surging swells on sides)
       const wavePos = this.waveGeo.attributes.position as THREE.BufferAttribute;
@@ -1577,7 +1749,12 @@ export class CyberTrenchEnvironment {
         group.position.y = (1 - clampedAlpha) * -18;
         const entries = this.celestialMaterials[key];
         for (let i = 0; i < entries.length; i++) {
-          entries[i].mat.opacity = entries[i].baseOpacity * clampedAlpha;
+          const entry = entries[i];
+          if (entry.mat instanceof THREE.ShaderMaterial && entry.mat.uniforms?.uOpacity) {
+            entry.mat.uniforms.uOpacity.value = entry.baseOpacity * clampedAlpha;
+          } else {
+            entry.mat.opacity = entry.baseOpacity * clampedAlpha;
+          }
         }
       }
     });
@@ -1590,7 +1767,12 @@ export class CyberTrenchEnvironment {
       if (item.speedZ) item.obj.rotation.z += item.speedZ * celestialSpeedMult * dt;
     }
 
-    this.floorGridTexture.offset.y -= scrollSpeed * dt * 0.165;
+    // Scroll all floor PBR deck maps in lockstep (plane length 320, repeat.y = 24 -> 0.075 UV/unit)
+    const floorUvStep = scrollSpeed * dt * (24 / 320);
+    this.floorPbr.map.offset.y -= floorUvStep;
+    this.floorPbr.bumpMap.offset.y -= floorUvStep;
+    this.floorPbr.roughnessMap.offset.y -= floorUvStep;
+    if (this.floorPbr.emissiveMap) this.floorPbr.emissiveMap.offset.y -= floorUvStep;
 
     const wrapLimit = 76;
     const totalDepth = this.blockPairs * this.blockSpacing;
@@ -1613,10 +1795,11 @@ export class CyberTrenchEnvironment {
       block.mesh.position.y = Math.sin(block.z * 0.09 + this.wavePhase) * 1.05;
     }
 
-    const baseTunnelOpacity = theme.hasTunnel ? 0.52 : mode === 'void' ? 0.0 : 0.0;
-    const targetTunnelOpacity = Math.min(0.66, baseTunnelOpacity + this.bossBlend * (mode === 'void' ? 0.08 : 0.16));
+    const baseTunnelOpacity = theme.hasTunnel ? 0.88 : 0.0;
+    const targetTunnelOpacity = Math.min(0.95, baseTunnelOpacity + this.bossBlend * (mode === 'void' ? 0.0 : 0.1));
     this.tunnelOpacity = THREE.MathUtils.damp(this.tunnelOpacity, targetTunnelOpacity, 2.2, dt);
     this.tunnelArchMat.opacity = this.tunnelOpacity;
+    this.tunnelArchMat.depthWrite = this.tunnelOpacity > 0.9;
 
     for (const arch of this.tunnelArches) {
       arch.position.z += scrollSpeed * dt;
@@ -1636,11 +1819,29 @@ export class CyberTrenchEnvironment {
       posAttr.setZ(i, z);
     }
     posAttr.needsUpdate = true;
+
+    const farAttr = this.farStars.geometry.attributes.position as THREE.BufferAttribute;
+    const farSpeed = scrollSpeed * 0.16;
+    for (let i = 0; i < farAttr.count; i++) {
+      let z = farAttr.getZ(i) + farSpeed * dt;
+      if (z > 80) {
+        z -= 270;
+      }
+      farAttr.setZ(i, z);
+    }
+    farAttr.needsUpdate = true;
   }
 
   public dispose(): void {
-    this.floorGridTexture.dispose();
-    this.wallTexture.dispose();
+    this.floorPbr.map.dispose();
+    this.floorPbr.bumpMap.dispose();
+    this.floorPbr.roughnessMap.dispose();
+    this.floorPbr.emissiveMap?.dispose();
+    this.wallPbr.map.dispose();
+    this.wallPbr.bumpMap.dispose();
+    this.wallPbr.roughnessMap.dispose();
+    this.wallPbr.emissiveMap?.dispose();
+    this.starTexture.dispose();
     this.cityFacadeTexture.dispose();
     this.group.traverse((obj) => {
       if ((obj as THREE.Mesh).isMesh || (obj as THREE.LineSegments).isLineSegments || (obj as THREE.Points).isPoints) {
