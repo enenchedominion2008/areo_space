@@ -20,6 +20,31 @@ export function mergeNormalizedGeometries(
 
     if (part.matrix) {
       g.applyMatrix4(part.matrix);
+      if (part.matrix.determinant() < 0) {
+        const pos = g.getAttribute('position');
+        const nrm = g.getAttribute('normal');
+        const uv = g.getAttribute('uv');
+        if (pos) {
+          for (let i = 0; i + 2 < pos.count; i += 3) {
+            const x1 = pos.getX(i + 1), y1 = pos.getY(i + 1), z1 = pos.getZ(i + 1);
+            pos.setXYZ(i + 1, pos.getX(i + 2), pos.getY(i + 2), pos.getZ(i + 2));
+            pos.setXYZ(i + 2, x1, y1, z1);
+            if (nrm) {
+              const nx1 = nrm.getX(i + 1), ny1 = nrm.getY(i + 1), nz1 = nrm.getZ(i + 1);
+              nrm.setXYZ(i + 1, nrm.getX(i + 2), nrm.getY(i + 2), nrm.getZ(i + 2));
+              nrm.setXYZ(i + 2, nx1, ny1, nz1);
+            }
+            if (uv) {
+              const u1 = uv.getX(i + 1), v1 = uv.getY(i + 1);
+              uv.setXY(i + 1, uv.getX(i + 2), uv.getY(i + 2));
+              uv.setXY(i + 2, u1, v1);
+            }
+          }
+          pos.needsUpdate = true;
+          if (nrm) nrm.needsUpdate = true;
+          if (uv) uv.needsUpdate = true;
+        }
+      }
     }
 
     const posAttr = g.getAttribute('position');

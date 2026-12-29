@@ -4,6 +4,7 @@ export interface HullTextureSet {
   map: THREE.CanvasTexture;
   bumpMap: THREE.CanvasTexture;
   roughnessMap: THREE.CanvasTexture;
+  emissiveMap: THREE.CanvasTexture;
 }
 
 // Shared uniform updated once per frame so all thruster shaders animate in sync.
@@ -63,30 +64,37 @@ function buildPlatingSet(
   roughCanvas.height = size;
   const rCtx = roughCanvas.getContext('2d')!;
 
+  const emissiveCanvas = document.createElement('canvas');
+  emissiveCanvas.width = size;
+  emissiveCanvas.height = size;
+  const eCtx = emissiveCanvas.getContext('2d')!;
+  eCtx.fillStyle = '#000000';
+  eCtx.fillRect(0, 0, size, size);
+
   // Base neutral fill (multiplied by material.color so skins/classes tint cleanly)
-  aCtx.fillStyle = variant === 'enemy' ? '#d4d8dc' : variant === 'trim' ? '#e6ebf0' : '#dce2e8';
+  aCtx.fillStyle = variant === 'enemy' ? '#c8cdd4' : variant === 'trim' ? '#e6ebf0' : '#d5dce4';
   aCtx.fillRect(0, 0, size, size);
 
   bCtx.fillStyle = '#808080';
   bCtx.fillRect(0, 0, size, size);
 
   // Neutral-low roughness base (~0.32–0.44 scaled by material.roughness)
-  rCtx.fillStyle = variant === 'enemy' ? '#b8b8b8' : variant === 'trim' ? '#707070' : '#8e8e8e';
+  rCtx.fillStyle = variant === 'enemy' ? '#aeaeae' : variant === 'trim' ? '#6c6c6c' : '#8a8a8a';
   rCtx.fillRect(0, 0, size, size);
 
   // 1. Directional brushed metal grain
-  const brushCount = variant === 'trim' ? 950 : 720;
+  const brushCount = variant === 'trim' ? 950 : 780;
   for (let i = 0; i < brushCount; i++) {
     const y = rng() * size;
     const x = rng() * size;
     const len = 30 + rng() * 140;
     const bright = rng() > 0.48;
-    const alpha = 0.025 + rng() * 0.045;
-    aCtx.strokeStyle = bright ? `rgba(255,255,255,${alpha})` : `rgba(30,38,48,${alpha})`;
+    const alpha = 0.028 + rng() * 0.048;
+    aCtx.strokeStyle = bright ? `rgba(255,255,255,${alpha})` : `rgba(24,30,40,${alpha})`;
     aCtx.lineWidth = 0.6 + rng() * 0.9;
     aCtx.beginPath();
     aCtx.moveTo(x, y);
-    aCtx.lineTo(x + len, y + (rng() - 0.5) * 1.2);
+    aCtx.lineTo(x + len, y + (rng() - 0.5) * 1.4);
     aCtx.stroke();
 
     bCtx.strokeStyle = bright ? `rgba(170,170,170,${alpha * 1.4})` : `rgba(96,96,96,${alpha * 1.4})`;
@@ -107,45 +115,86 @@ function buildPlatingSet(
     for (let c = 0; c < cols; c++) {
       const px = c * pw;
       const py = r * ph;
-      const toneShift = (rng() - 0.5) * (variant === 'enemy' ? 38 : 26);
-      const base = variant === 'enemy' ? 210 : 226;
-      const v = Math.round(Math.max(150, Math.min(252, base + toneShift)));
-      aCtx.fillStyle = `rgba(${v},${v},${Math.min(255, v + 3)},0.32)`;
+      const toneShift = (rng() - 0.5) * (variant === 'enemy' ? 42 : 28);
+      const base = variant === 'enemy' ? 202 : 224;
+      const v = Math.round(Math.max(142, Math.min(252, base + toneShift)));
+      aCtx.fillStyle = `rgba(${v},${v},${Math.min(255, v + 3)},0.34)`;
       aCtx.fillRect(px + 2, py + 2, pw - 4, ph - 4);
 
-      const roughShift = Math.round((rng() - 0.5) * 58);
-      const rv = Math.max(55, Math.min(210, (variant === 'enemy' ? 175 : 138) + roughShift));
+      const roughShift = Math.round((rng() - 0.5) * 60);
+      const rv = Math.max(52, Math.min(215, (variant === 'enemy' ? 168 : 136) + roughShift));
       rCtx.fillStyle = `rgba(${rv},${rv},${rv},0.35)`;
       rCtx.fillRect(px + 2, py + 2, pw - 4, ph - 4);
 
-      // Subtle beveled top-left highlight & bottom-right shadow
+      // Subtle beveled top-left highlight
       aCtx.strokeStyle = 'rgba(255,255,255,0.22)';
       aCtx.lineWidth = 1.4;
       aCtx.strokeRect(px + 3, py + 3, pw - 6, ph - 6);
 
       // Recessed panel seam groove
-      aCtx.strokeStyle = 'rgba(18,22,28,0.68)';
-      aCtx.lineWidth = variant === 'enemy' ? 3.2 : 2.3;
+      aCtx.strokeStyle = 'rgba(14,18,24,0.75)';
+      aCtx.lineWidth = variant === 'enemy' ? 3.4 : 2.3;
       aCtx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
 
       // Soft grime darkening bleeding from seam
-      aCtx.strokeStyle = 'rgba(24,26,32,0.2)';
-      aCtx.lineWidth = variant === 'enemy' ? 10 : 6;
+      aCtx.strokeStyle = 'rgba(20,22,28,0.24)';
+      aCtx.lineWidth = variant === 'enemy' ? 11 : 6;
       aCtx.strokeRect(px + 2, py + 2, pw - 4, ph - 4);
 
-      bCtx.strokeStyle = '#1f1f1f';
-      bCtx.lineWidth = variant === 'enemy' ? 3.8 : 2.8;
+      bCtx.strokeStyle = '#1b1b1b';
+      bCtx.lineWidth = variant === 'enemy' ? 4.0 : 2.8;
       bCtx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
 
       // Highlight bevel edge on bump map so sun catches panel edges
-      bCtx.strokeStyle = '#a8a8a8';
-      bCtx.lineWidth = 1.2;
+      bCtx.strokeStyle = '#b4b4b4';
+      bCtx.lineWidth = 1.3;
       bCtx.strokeRect(px + 3.5, py + 3.5, pw - 7, ph - 7);
 
       // Seam grooves are rougher & less reflective
-      rCtx.strokeStyle = '#e0e0e0';
+      rCtx.strokeStyle = '#e4e4e4';
       rCtx.lineWidth = variant === 'enemy' ? 5.5 : 4;
       rCtx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
+
+      // Subtle glowing etched border trace on selected enemy & player plates (tinted by material.emissive)
+      if (variant !== 'trim' && rng() > (variant === 'enemy' ? 0.42 : 0.62)) {
+        eCtx.strokeStyle = variant === 'enemy' ? 'rgba(255,255,255,0.68)' : 'rgba(255,255,255,0.34)';
+        eCtx.lineWidth = variant === 'enemy' ? 2.2 : 1.5;
+        eCtx.strokeRect(px + 0.5, py + 0.5, pw - 1, ph - 1);
+      }
+
+      // Diagonal chamfered armor plate cut for sleek biomechanical sci-fi paneling
+      if (variant !== 'trim' && rng() > 0.25) {
+        const x1 = px + pw * (0.18 + rng() * 0.28);
+        const y1 = py;
+        const x2 = px + pw;
+        const y2 = py + ph * (0.55 + rng() * 0.35);
+        aCtx.strokeStyle = 'rgba(12,16,22,0.72)';
+        aCtx.lineWidth = 2.6;
+        aCtx.beginPath();
+        aCtx.moveTo(x1, y1);
+        aCtx.lineTo(x1 + pw * 0.14, py + ph * 0.26);
+        aCtx.lineTo(x2, y2);
+        aCtx.stroke();
+
+        bCtx.strokeStyle = '#1d1d1d';
+        bCtx.lineWidth = 3.2;
+        bCtx.beginPath();
+        bCtx.moveTo(x1, y1);
+        bCtx.lineTo(x1 + pw * 0.14, py + ph * 0.26);
+        bCtx.lineTo(x2, y2);
+        bCtx.stroke();
+
+        // Crisp glowing vein tucked inside the diagonal seam
+        if (rng() > (variant === 'enemy' ? 0.25 : 0.52)) {
+          eCtx.strokeStyle = variant === 'enemy' ? 'rgba(255,255,255,0.92)' : 'rgba(255,255,255,0.52)';
+          eCtx.lineWidth = variant === 'enemy' ? 2.0 : 1.4;
+          eCtx.beginPath();
+          eCtx.moveTo(x1, y1);
+          eCtx.lineTo(x1 + pw * 0.14, py + ph * 0.26);
+          eCtx.lineTo(x2, y2);
+          eCtx.stroke();
+        }
+      }
 
       // Sub-panel hatch / inspection cover inside selected plates
       if (rng() > 0.35) {
@@ -153,7 +202,7 @@ function buildPlatingSet(
         const marginY = 14 + rng() * 14;
         const hw = pw * (0.34 + rng() * 0.25);
         const hh = ph * (0.28 + rng() * 0.25);
-        aCtx.strokeStyle = 'rgba(20,26,34,0.48)';
+        aCtx.strokeStyle = 'rgba(20,26,34,0.52)';
         aCtx.lineWidth = 1.6;
         aCtx.strokeRect(px + marginX, py + marginY, hw, hh);
         bCtx.strokeStyle = '#383838';
@@ -162,6 +211,36 @@ function buildPlatingSet(
         rCtx.strokeStyle = '#d0d0d0';
         rCtx.lineWidth = 2.6;
         rCtx.strokeRect(px + marginX, py + marginY, hw, hh);
+      }
+
+      // Recessed circular exhaust/sensor port on enemy & player hulls
+      if (variant !== 'trim' && rng() > 0.62) {
+        const cx = px + pw * (0.28 + rng() * 0.44);
+        const cy = py + ph * (0.28 + rng() * 0.44);
+        const cr = 7 + rng() * 5;
+        aCtx.fillStyle = 'rgba(10,12,16,0.82)';
+        aCtx.beginPath();
+        aCtx.arc(cx, cy, cr, 0, Math.PI * 2);
+        aCtx.fill();
+        aCtx.strokeStyle = 'rgba(255,255,255,0.28)';
+        aCtx.lineWidth = 1.4;
+        aCtx.stroke();
+
+        bCtx.fillStyle = '#181818';
+        bCtx.beginPath();
+        bCtx.arc(cx, cy, cr, 0, Math.PI * 2);
+        bCtx.fill();
+
+        if (variant === 'enemy' && rng() > 0.4) {
+          const eg = eCtx.createRadialGradient(cx, cy, 0, cx, cy, cr);
+          eg.addColorStop(0, 'rgba(255,255,255,0.95)');
+          eg.addColorStop(0.55, 'rgba(255,255,255,0.35)');
+          eg.addColorStop(1, 'rgba(0,0,0,0)');
+          eCtx.fillStyle = eg;
+          eCtx.beginPath();
+          eCtx.arc(cx, cy, cr, 0, Math.PI * 2);
+          eCtx.fill();
+        }
       }
 
       // Rivet rows along panel borders
@@ -194,34 +273,79 @@ function buildPlatingSet(
       }
 
       // Subtle tactical service vents / stencil markings on enemy & player hulls
-      if (variant !== 'trim' && rng() > 0.68) {
-        const vx = px + pw * 0.62;
-        const vy = py + ph * 0.68;
+      if (variant !== 'trim' && rng() > 0.65) {
+        const vx = px + pw * 0.6;
+        const vy = py + ph * 0.66;
         for (let lv = 0; lv < 4; lv++) {
-          aCtx.fillStyle = 'rgba(15,18,24,0.65)';
+          aCtx.fillStyle = 'rgba(15,18,24,0.68)';
           aCtx.fillRect(vx, vy + lv * 5, 22, 2.4);
           bCtx.fillStyle = '#181818';
           bCtx.fillRect(vx, vy + lv * 5, 22, 2.8);
+          if (variant === 'enemy') {
+            eCtx.fillStyle = 'rgba(255,255,255,0.65)';
+            eCtx.fillRect(vx, vy + lv * 5, 22, 2.0);
+          }
         }
       }
     }
   }
 
+  // 2b. Fine interlocking micro-circuit / seam fissures across the hull
+  if (variant !== 'trim') {
+    const traceCount = variant === 'enemy' ? 26 : 14;
+    for (let i = 0; i < traceCount; i++) {
+      let tx = rng() * size;
+      let ty = rng() * size;
+      const segs = 2 + Math.floor(rng() * 3);
+      eCtx.beginPath();
+      eCtx.moveTo(tx, ty);
+      aCtx.beginPath();
+      aCtx.moveTo(tx, ty);
+      bCtx.beginPath();
+      bCtx.moveTo(tx, ty);
+      for (let s = 0; s < segs; s++) {
+        const dir = Math.floor(rng() * 4);
+        const step = 18 + rng() * 52;
+        if (dir === 0) tx += step;
+        else if (dir === 1) ty += step;
+        else if (dir === 2) {
+          tx += step * 0.7;
+          ty += step * 0.7;
+        } else {
+          tx += step * 0.7;
+          ty -= step * 0.7;
+        }
+        eCtx.lineTo(tx, ty);
+        aCtx.lineTo(tx, ty);
+        bCtx.lineTo(tx, ty);
+      }
+      aCtx.strokeStyle = 'rgba(10,12,16,0.62)';
+      aCtx.lineWidth = 1.6;
+      aCtx.stroke();
+      bCtx.strokeStyle = '#242424';
+      bCtx.lineWidth = 2.0;
+      bCtx.stroke();
+      eCtx.strokeStyle = variant === 'enemy' ? 'rgba(255,255,255,0.75)' : 'rgba(255,255,255,0.38)';
+      eCtx.lineWidth = variant === 'enemy' ? 1.5 : 1.0;
+      eCtx.stroke();
+    }
+  }
+
   // 3. Diagonal micro-scratches & chipped bare-metal edge wear
-  const scratchCount = variant === 'enemy' ? 150 : variant === 'trim' ? 90 : 120;
+  const scratchCount = variant === 'enemy' ? 190 : variant === 'trim' ? 95 : 140;
   for (let i = 0; i < scratchCount; i++) {
     const sx = rng() * size;
     const sy = rng() * size;
     const angle = (rng() - 0.5) * Math.PI * 0.85;
-    const len = 8 + rng() * 34;
+    const len = 8 + rng() * 38;
     const ex = sx + Math.cos(angle) * len;
     const ey = sy + Math.sin(angle) * len;
-    const bright = rng() > 0.3;
+    const bright = rng() > 0.28;
 
     aCtx.strokeStyle = bright
-      ? `rgba(255,255,255,${0.18 + rng() * 0.25})`
-      : `rgba(24,28,34,${0.16 + rng() * 0.2})`;
-    aCtx.lineWidth = 0.5 + rng() * 0.7;
+      ? `rgba(255,255,255,${0.2 + rng() * 0.26})`
+      : `rgba(20,24,30,${0.18 + rng() * 0.22})`;
+    aCtx.lineWidth = 0.5 + rng() * 0.75;
     aCtx.beginPath();
     aCtx.moveTo(sx, sy);
     aCtx.lineTo(ex, ey);
@@ -235,7 +359,7 @@ function buildPlatingSet(
     bCtx.stroke();
 
     // Scratches expose shinier bare metal (lower roughness)
-    rCtx.strokeStyle = 'rgba(35,35,35,0.72)';
+    rCtx.strokeStyle = 'rgba(32,32,32,0.75)';
     rCtx.lineWidth = 1.1;
     rCtx.beginPath();
     rCtx.moveTo(sx, sy);
@@ -245,22 +369,22 @@ function buildPlatingSet(
 
   // 4. Subtle heat/soot weathering patches on enemy & player hulls
   if (variant !== 'trim') {
-    const blotches = variant === 'enemy' ? 18 : 10;
+    const blotches = variant === 'enemy' ? 22 : 12;
     for (let i = 0; i < blotches; i++) {
       const bx = rng() * size;
       const by = rng() * size;
-      const br = 24 + rng() * 54;
+      const br = 24 + rng() * 58;
       const grad = aCtx.createRadialGradient(bx, by, 2, bx, by, br);
-      grad.addColorStop(0, `rgba(18,20,24,${variant === 'enemy' ? 0.22 : 0.12})`);
-      grad.addColorStop(1, 'rgba(18,20,24,0)');
+      grad.addColorStop(0, `rgba(16,18,22,${variant === 'enemy' ? 0.26 : 0.14})`);
+      grad.addColorStop(1, 'rgba(16,18,22,0)');
       aCtx.fillStyle = grad;
       aCtx.beginPath();
       aCtx.arc(bx, by, br, 0, Math.PI * 2);
       aCtx.fill();
 
       const rGrad = rCtx.createRadialGradient(bx, by, 2, bx, by, br);
-      rGrad.addColorStop(0, 'rgba(220,220,220,0.28)');
-      rGrad.addColorStop(1, 'rgba(220,220,220,0)');
+      rGrad.addColorStop(0, 'rgba(225,225,225,0.3)');
+      rGrad.addColorStop(1, 'rgba(225,225,225,0)');
       rCtx.fillStyle = rGrad;
       rCtx.beginPath();
       rCtx.arc(bx, by, br, 0, Math.PI * 2);
@@ -273,6 +397,7 @@ function buildPlatingSet(
     map: finalizeTexture(albedoCanvas, repeat, repeat, true),
     bumpMap: finalizeTexture(bumpCanvas, repeat, repeat, false),
     roughnessMap: finalizeTexture(roughCanvas, repeat, repeat, false),
+    emissiveMap: finalizeTexture(emissiveCanvas, repeat, repeat, true),
   };
 }
 

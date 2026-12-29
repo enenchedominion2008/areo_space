@@ -143,6 +143,234 @@ function applyBoxUvScale(geo: THREE.BufferGeometry, scale = 0.42): void {
   uv.needsUpdate = true;
 }
 
+interface HullStation {
+  z: number;
+  x?: number;
+  y?: number;
+  rx: number;
+  ry: number;
+  topPinch?: number;
+  bottomFlat?: number;
+  bevelPow?: number;
+  dorsalNotch?: number;
+  ventralNotch?: number;
+}
+
+/**
+ * Builds a smooth, sculpted, multi-station lofted spacecraft hull (carapace, cowl,
+ * tapered tail boom, mandible prow, or bulbous nacelle) with outward-facing normals
+ * and clean cylindrical/longitudinal UVs for procedural armor seams.
+ */
+function createLoftedHullGeometry(
+  rawStations: HullStation[],
+  radialSegments = 12,
+  uvScaleZ = 0.45,
+  uvScaleU = 1.0
+): THREE.BufferGeometry {
+  const stations =
+    rawStations.length >= 2 && rawStations[rawStations.length - 1].z < rawStations[0].z
+      ? [...rawStations].reverse()
+      : rawStations;
+
+  const ringCount = stations.length;
+  const cols = radialSegments + 1;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const zMin = stations[0].z;
+  const zSpan = Math.max(0.001, stations[ringCount - 1].z - zMin);
+
+  for (let i = 0; i < ringCount; i++) {
+    const s = stations[i];
+    const cx = s.x ?? 0;
+    const cy = s.y ?? 0;
+    const rx = Math.max(0.012, s.rx);
+    const ry = Math.max(0.012, s.ry);
+    const topPinch = s.topPinch ?? 0;
+    const bottomFlat = s.bottomFlat ?? 0;
+    const p = s.bevelPow ?? 1.0;
+    const dorsalNotch = s.dorsalNotch ?? 0;
+    const ventralNotch = s.ventralNotch ?? 0;
+    const vCoord = ((s.z - zMin) / zSpan) * (zSpan * uvScaleZ);
+
+    for (let j = 0; j < cols; j++) {
+      const u = j / radialSegments;
+      const a = u * Math.PI * 2;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      let sx = Math.sign(ca) * Math.pow(Math.abs(ca), p);
+      let sy = Math.sign(sa) * Math.pow(Math.abs(sa), p);
+
+      if (sy > 0) {
+        if (topPinch > 0) sx *= 1 - topPinch * sy * 0.68;
+        if (dorsalNotch > 0) sy -= dorsalNotch * Math.pow(1 - Math.abs(sx), 2.8) * sy;
+      } else if (sy < 0) {
+        if (bottomFlat > 0) sy *= 1 - bottomFlat * Math.abs(sy) * 0.56;
+        if (ventralNotch > 0) sy += ventralNotch * Math.pow(1 - Math.abs(sx), 2.8) * Math.abs(sy);
+      }
+
+      positions.push(cx + sx * rx, cy + sy * ry, s.z);
+      uvs.push(u * uvScaleU, vCoord);
+    }
+  }
+
+  for (let i = 0; i < ringCount - 1; i++) {
+    for (let j = 0; j < radialSegments; j++) {
+      const a = i * cols + j;
+      const b = a + 1;
+      const c = (i + 1) * cols + j + 1;
+      const d = (i + 1) * cols + j;
+      indices.push(a, b, c, a, c, d);
+    }
+  }
+
+  // Front & aft caps so closed silhouettes catch rim light cleanly
+  const first = stations[0];
+  const startCenterIdx = positions.length / 3;
+  positions.push(first.x ?? 0, first.y ?? 0, first.z);
+  uvs.push(0.5, 0.5);
+  for (let j = 0; j < radialSegments; j++) {
+    indices.push(startCenterIdx, j + 1, j);
+  }
+
+  const lastIdx = ringCount - 1;
+  const last = stations[lastIdx];
+  const endCenterIdx = positions.length / 3;
+  positions.push(last.x ?? 0, last.y ?? 0, last.z);
+  uvs.push(0.5, 0.5);
+  const ringStart = lastIdx * cols;
+  for (let j = 0; j < radialSegments; j++) {
+    indices.push(endCenterIdx, ringStart + j, ringStart + j + 1);
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+type CurveStep = [number, number] | [number, number, number, number];
+
+/**
+ * Extrudes a smooth Bezier-curved beveled armor blade, scythe wing, or shoulder cowl.
+ */
+function createCurvedBladeGeometry(
+  start: [number, number],
+  steps: CurveStep[],
+  depth: number,
+  bevel = 0.032,
+  uvScale = 0.48
+): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  shape.moveTo(start[0], start[1]);
+  for (const st of steps) {
+    if (st.length === 2) {
+      shape.lineTo(st[0], st[1]);
+    } else {
+      shape.quadraticCurveTo(st[0], st[1], st[2], st[3]);
+    }
+  }
+  shape.closePath();
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth,
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel * 0.85,
+    bevelSegments: 2,
+    curveSegments: 8,
+  });
+  geo.translate(0, 0, -depth * 0.5);
+  applyBoxUvScale(geo, uvScale);
+  return geo;
+}
+
+/**
+ * Adds a pair of curved armored mandible cowl halves framing a dark recessed throat
+ * with an exposed glowing reactor seam — directly echoing armored biomechanical starships.
+ */
+function addSplitMandibleProw(
+  group: THREE.Group,
+  opts: {
+    forwardDir: 1 | -1;
+    zStart: number;
+    length: number;
+    spread: number;
+    width: number;
+    height: number;
+    yOffset?: number;
+    armorMat: THREE.Material;
+    innerMat: THREE.Material;
+    glowMat: THREE.Material;
+    registerHit?: (m: THREE.Mesh) => void;
+  }
+): void {
+  const { forwardDir, zStart, length, spread, width, height, armorMat, innerMat, glowMat, registerHit } = opts;
+  const y0 = opts.yOffset ?? 0;
+
+  for (const side of [-1, 1]) {
+    const stations: HullStation[] = [
+      { z: zStart, x: side * spread * 0.92, y: y0, rx: width * 0.95, ry: height * 0.95, bevelPow: 0.72, topPinch: 0.35, bottomFlat: 0.35 },
+      { z: zStart + forwardDir * length * 0.38, x: side * spread * 1.04, y: y0 - height * 0.06, rx: width * 0.82, ry: height * 0.78, bevelPow: 0.78, topPinch: 0.42 },
+      { z: zStart + forwardDir * length * 0.78, x: side * spread * 0.72, y: y0 - height * 0.14, rx: width * 0.52, ry: height * 0.48, bevelPow: 0.82, topPinch: 0.48 },
+      { z: zStart + forwardDir * length, x: side * spread * 0.34, y: y0 - height * 0.18, rx: width * 0.16, ry: height * 0.18, bevelPow: 0.9 },
+    ];
+    const mandibleGeo = createLoftedHullGeometry(stations, 10, 0.55);
+    const mandible = new THREE.Mesh(mandibleGeo, armorMat);
+    if (registerHit) registerHit(mandible);
+    group.add(mandible);
+
+    // Inner glowing energy vein hugging the split gap
+    const glowStrip = new THREE.Mesh(
+      new THREE.BoxGeometry(width * 0.18, height * 0.22, length * 0.72),
+      glowMat
+    );
+    glowStrip.position.set(side * (spread * 0.56), y0 - height * 0.06, zStart + forwardDir * length * 0.42);
+    glowStrip.rotation.y = side * forwardDir * -0.18;
+    group.add(glowStrip);
+  }
+
+  // Dark recessed throat framing the glowing split prow channel
+  const throat = new THREE.Mesh(
+    new THREE.BoxGeometry(spread * 1.05, height * 0.9, length * 0.45),
+    innerMat
+  );
+  throat.position.set(0, y0 - height * 0.06, zStart + forwardDir * length * 0.16);
+  group.add(throat);
+}
+
+/**
+ * Adds recessed circular dorsal vent ports (rim + dark cavity + optional subtle glow).
+ */
+function addDorsalVentPorts(
+  group: THREE.Group,
+  positions: Array<{ x: number; y: number; z: number; r: number; tiltX?: number }>,
+  rimMat: THREE.Material,
+  cavityMat: THREE.Material,
+  glowMat?: THREE.Material
+): void {
+  for (const p of positions) {
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(p.r, p.r * 0.24, 6, 12), rimMat);
+    rim.rotation.x = Math.PI / 2 + (p.tiltX ?? 0);
+    rim.position.set(p.x, p.y, p.z);
+    group.add(rim);
+
+    const cavity = new THREE.Mesh(new THREE.CylinderGeometry(p.r * 0.85, p.r * 0.85, p.r * 0.35, 10), cavityMat);
+    cavity.rotation.x = p.tiltX ?? 0;
+    cavity.position.set(p.x, p.y - p.r * 0.12, p.z);
+    group.add(cavity);
+
+    if (glowMat) {
+      const core = new THREE.Mesh(new THREE.CircleGeometry(p.r * 0.56, 10), glowMat);
+      core.rotation.x = -Math.PI / 2 + (p.tiltX ?? 0);
+      core.position.set(p.x, p.y + 0.015, p.z);
+      group.add(core);
+    }
+  }
+}
+
 export function createPlayerShip(
   jetId: JetId = 'vanguard',
   skinId: JetSkinId = 'factory',
@@ -186,38 +414,40 @@ export function createPlayerShip(
   const effectiveAccentHex = skin.accentHex ?? spec.accentHex;
   const effectiveTrailHex = trail.hex ?? effectiveAccentHex;
 
-  // Textured brushed-anodized titanium hull with panel grooves, rivets & scratches
+  // Textured brushed-anodized titanium hull with panel grooves, rivets, scratches & glowing seams
   const hullMat = new THREE.MeshPhysicalMaterial({
     color: effectiveHullHex,
     map: hullTex.map,
     bumpMap: hullTex.bumpMap,
-    bumpScale: 0.042,
+    bumpScale: 0.048,
     roughnessMap: hullTex.roughnessMap,
-    metalness: skin.metalness ?? (jetId === 'chrono' ? 0.72 : 0.86),
-    roughness: skin.roughness ?? (jetId === 'chrono' ? 0.56 : 0.58),
-    clearcoat: skin.clearcoat ?? 0.42,
+    metalness: skin.metalness ?? (jetId === 'chrono' ? 0.76 : 0.88),
+    roughness: skin.roughness ?? (jetId === 'chrono' ? 0.52 : 0.5),
+    clearcoat: skin.clearcoat ?? 0.52,
     clearcoatRoughness: 0.14,
     iridescence: skin.iridescence ?? 0,
     iridescenceIOR: 1.45,
-    envMapIntensity: 1.45,
+    envMapIntensity: 1.55,
     emissive: effectiveAccentHex,
-    emissiveIntensity: (skin.emissiveGlow ?? 0) * 0.45,
+    emissiveMap: hullTex.emissiveMap,
+    emissiveIntensity: 0.42 + (skin.emissiveGlow ?? 0) * 1.4,
   });
 
   const secondaryArmorMat = new THREE.MeshPhysicalMaterial({
     color: effectiveSecondaryHex,
     map: hullTex.map,
     bumpMap: hullTex.bumpMap,
-    bumpScale: 0.036,
+    bumpScale: 0.04,
     roughnessMap: hullTex.roughnessMap,
-    metalness: Math.min(0.95, (skin.metalness ?? 0.76) + 0.08),
-    roughness: Math.max(0.32, (skin.roughness ?? 0.52) - 0.06),
-    clearcoat: skin.clearcoat ?? 0.34,
-    clearcoatRoughness: 0.16,
+    metalness: Math.min(0.96, (skin.metalness ?? 0.78) + 0.08),
+    roughness: Math.max(0.28, (skin.roughness ?? 0.48) - 0.06),
+    clearcoat: skin.clearcoat ?? 0.42,
+    clearcoatRoughness: 0.14,
     iridescence: (skin.iridescence ?? 0) * 0.6,
-    envMapIntensity: 1.38,
+    envMapIntensity: 1.45,
     emissive: effectiveAccentHex,
-    emissiveIntensity: (skin.emissiveGlow ?? 0) * 0.35,
+    emissiveMap: hullTex.emissiveMap,
+    emissiveIntensity: 0.28 + (skin.emissiveGlow ?? 0) * 1.1,
   });
 
   const darkFrameMat = new THREE.MeshStandardMaterial({
@@ -327,7 +557,7 @@ export function createPlayerShip(
     roughness: 0.18,
   });
 
-  // 1. Sculpted Multi-Plate Aerospace Wing Chassis
+  // 1. Sculpted Class-Specific Multi-Plate Carapace & Curved Wings
   const wingSpan =
     jetId === 'phantom'
       ? 2.75
@@ -346,43 +576,126 @@ export function createPlayerShip(
       : 0.34;
 
   if (jetId === 'netrunner') {
+    // Arachnid X-blade cyberframe with curved scythe blades & articulated shoulder knuckles
+    const scytheGeo = createCurvedBladeGeometry(
+      [0, -0.18],
+      [
+        [0.85, -0.25, 1.95, 0.25],
+        [2.32, 0.42, 2.48, 0.14],
+        [1.82, -0.16, 0.85, -0.58],
+        [0.2, -0.62, 0, -0.45],
+      ],
+      0.11,
+      0.032
+    );
+    scytheGeo.rotateX(Math.PI / 2);
+
     for (const sx of [-1, 1]) {
       for (const sy of [-1, 1]) {
-        const blade = new THREE.Mesh(new THREE.BoxGeometry(2.25, 0.12, 0.86), hullMat);
-        blade.position.set(sx * 1.18, sy * 0.44, 0.22);
-        blade.rotation.z = sx * sy * 0.38;
-        blade.rotation.y = sx * 0.24;
+        const blade = new THREE.Mesh(scytheGeo, hullMat);
+        blade.position.set(sx * 0.28, sy * 0.24, 0.18);
+        blade.scale.x = sx;
+        blade.rotation.z = sx * sy * 0.36;
+        blade.rotation.y = sx * 0.18;
         group.add(blade);
 
-        const armorCap = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.15, 0.48), secondaryArmorMat);
-        armorCap.position.set(sx * 0.92, sy * 0.42, 0.26);
-        armorCap.rotation.z = sx * sy * 0.38;
-        armorCap.rotation.y = sx * 0.24;
-        group.add(armorCap);
+        const knuckle = new THREE.Mesh(
+          createLoftedHullGeometry([
+            { z: -0.42, x: sx * 0.72, y: sy * 0.3, rx: 0.22, ry: 0.14, bevelPow: 0.75 },
+            { z: 0.18, x: sx * 0.86, y: sy * 0.34, rx: 0.3, ry: 0.18, bevelPow: 0.72 },
+            { z: 0.76, x: sx * 0.68, y: sy * 0.26, rx: 0.16, ry: 0.11, bevelPow: 0.8 },
+          ], 8),
+          secondaryArmorMat
+        );
+        group.add(knuckle);
 
-        const spar = new THREE.Mesh(new THREE.BoxGeometry(1.85, 0.06, 0.12), trimSteelMat);
-        spar.position.set(sx * 1.05, sy * 0.49, 0.12);
-        spar.rotation.z = sx * sy * 0.38;
-        spar.rotation.y = sx * 0.24;
-        group.add(spar);
-
-        const edgeStrip = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.035, 0.055), neonAccentMat);
-        edgeStrip.position.set(sx * 1.18, sy * 0.48, -0.2);
-        edgeStrip.rotation.z = sx * sy * 0.38;
-        edgeStrip.rotation.y = sx * 0.24;
+        const edgeStrip = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.032, 0.048), neonAccentMat);
+        edgeStrip.position.set(sx * 1.18, sy * 0.48, -0.12);
+        edgeStrip.rotation.z = sx * sy * 0.36;
+        edgeStrip.rotation.y = sx * 0.18;
         group.add(edgeStrip);
 
         const tipNode = new THREE.Mesh(new THREE.OctahedronGeometry(0.095, 0), cyberCyanMat);
-        tipNode.position.set(sx * 2.15, sy * 0.86, 0.45);
+        tipNode.position.set(sx * 2.18, sy * 0.84, 0.32);
         group.add(tipNode);
       }
     }
+  } else if (jetId === 'phantom' || jetId === 'cyber_kitsune') {
+    // Forward-swept organic scythe wings inspired by armored biomechanical starfighters
+    const isKitsune = jetId === 'cyber_kitsune';
+    const scytheShapeGeo = createCurvedBladeGeometry(
+      [0.24, -0.78],
+      [
+        [1.15, -0.52, wingSpan * 0.88, 0.34],
+        [wingSpan * 1.05, 0.72, wingSpan * 0.96, isKitsune ? 1.16 : 0.96],
+        [wingSpan * 0.56, 0.58, 0.32, 0.98],
+        [0.18, 0.42, 0.24, -0.78],
+      ],
+      0.13,
+      0.042,
+      0.42
+    );
+    scytheShapeGeo.rotateX(Math.PI / 2);
+
+    for (const side of [-1, 1]) {
+      const wMesh = new THREE.Mesh(scytheShapeGeo, hullMat);
+      wMesh.scale.x = side;
+      wMesh.position.set(side * 0.12, 0.02, 0.08);
+      wMesh.rotation.z = side * (isKitsune ? -0.06 : 0.08);
+      group.add(wMesh);
+
+      // Swept sculpted shoulder cowl tucking over wing root
+      const cowl = new THREE.Mesh(
+        createLoftedHullGeometry([
+          { z: -1.18, x: side * 0.58, y: 0.1, rx: 0.14, ry: 0.12, bevelPow: 0.75 },
+          { z: -0.35, x: side * 0.82, y: 0.16, rx: 0.34, ry: 0.24, topPinch: 0.42, bevelPow: 0.68 },
+          { z: 0.58, x: side * 0.74, y: 0.12, rx: 0.28, ry: 0.19, topPinch: 0.38, bevelPow: 0.72 },
+          { z: 1.35, x: side * 0.5, y: 0.08, rx: 0.12, ry: 0.09, bevelPow: 0.85 },
+        ], 10),
+        secondaryArmorMat
+      );
+      group.add(cowl);
+    }
+  } else if (jetId === 'valkyrie' || jetId === 'shogun_mk9') {
+    // Broad sculpted gull-wing armor plates with overhanging curved shoulder cowls
+    const heavyGeo = createCurvedBladeGeometry(
+      [0.34, -0.92],
+      [
+        [1.22, -1.08, wingSpan * 0.96, -0.35],
+        [wingSpan * 1.04, 0.12, wingSpan * 0.82, 0.72],
+        [1.35, 0.98, 0.38, 1.08],
+      ],
+      0.22,
+      0.06,
+      0.38
+    );
+    heavyGeo.rotateX(Math.PI / 2);
+
+    for (const side of [-1, 1]) {
+      const wing = new THREE.Mesh(heavyGeo, hullMat);
+      wing.scale.x = side;
+      wing.position.set(side * 0.16, 0.04, 0.18);
+      wing.rotation.z = side * -0.1;
+      group.add(wing);
+
+      const cowl = new THREE.Mesh(
+        createLoftedHullGeometry([
+          { z: -1.42, x: side * 0.72, y: 0.14, rx: 0.2, ry: 0.18, bevelPow: 0.82 },
+          { z: -0.45, x: side * 1.04, y: 0.22, rx: 0.5, ry: 0.32, topPinch: 0.35, bottomFlat: 0.45, bevelPow: 0.74 },
+          { z: 0.72, x: side * 0.96, y: 0.16, rx: 0.42, ry: 0.26, topPinch: 0.4, bevelPow: 0.78 },
+          { z: 1.56, x: side * 0.68, y: 0.1, rx: 0.22, ry: 0.16, bevelPow: 0.85 },
+        ], 10),
+        secondaryArmorMat
+      );
+      group.add(cowl);
+    }
   } else {
-    const wingShape = createCyberWingShape(wingSpan, 3.1, wingSweep, jetId === 'vanguard' ? 0.45 : 0.22);
+    // Vanguard / Chrono / Ronin: sleek curved sculpted delta-crescent blades + layered upper armor
+    const wingShape = createCyberWingShape(wingSpan, 3.15, wingSweep, jetId === 'vanguard' ? 0.42 : 0.22);
     const wingGeo = new THREE.ExtrudeGeometry(wingShape, {
-      depth: jetId === 'valkyrie' || jetId === 'shogun_mk9' ? 0.26 : 0.19,
+      depth: 0.17,
       bevelEnabled: true,
-      bevelThickness: 0.065,
+      bevelThickness: 0.06,
       bevelSize: 0.055,
       bevelSegments: 2,
     });
@@ -393,149 +706,166 @@ export function createPlayerShip(
     wingMesh.position.set(0, 0, 0.16);
     group.add(wingMesh);
 
-    // Layered beveled upper armor plating
-    const plateShape = createCyberWingShape(wingSpan * 0.68, 1.92, wingSweep * 0.8, 0.15);
-    const plateGeo = new THREE.ExtrudeGeometry(plateShape, {
-      depth: 0.11,
-      bevelEnabled: true,
-      bevelThickness: 0.035,
-      bevelSize: 0.035,
-      bevelSegments: 2,
-    });
-    plateGeo.rotateX(Math.PI / 2);
-    plateGeo.center();
-    applyBoxUvScale(plateGeo, 0.46);
-    const plateMesh = new THREE.Mesh(plateGeo, secondaryArmorMat);
-    plateMesh.position.set(0, 0.14, 0.18);
-    group.add(plateMesh);
-
-    // Underbelly armor keel for solid 3D weight from low camera angles
-    const bellyGeo = new THREE.BoxGeometry(1.18, 0.2, 2.2);
-    const belly = new THREE.Mesh(bellyGeo, darkFrameMat);
-    belly.position.set(0, -0.16, 0.15);
-    group.add(belly);
+    // Sculpted layered upper carapace wings wrapping over inner chord
+    const shoulderGeo = createCurvedBladeGeometry(
+      [0.24, -0.78],
+      [
+        [1.05, -0.58, wingSpan * 0.72, -0.18],
+        [wingSpan * 0.76, 0.22, 0.96, 0.64],
+        [0.42, 0.76, 0.24, 0.65],
+      ],
+      0.11,
+      0.036,
+      0.46
+    );
+    shoulderGeo.rotateX(Math.PI / 2);
+    for (const side of [-1, 1]) {
+      const sh = new THREE.Mesh(shoulderGeo, secondaryArmorMat);
+      sh.scale.x = side;
+      sh.position.set(side * 0.08, 0.17, 0.14);
+      sh.rotation.z = side * -0.08;
+      group.add(sh);
+    }
   }
 
-  // Forward Canards, Sculpted Recessed Air Intakes & Turbine Compressor Vanes
+  // Forward Canards, Sculpted Recessed Air Intakes & Compressor Vanes
   for (const side of [-1, 1]) {
-    const canard = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.06, 0.36), secondaryArmorMat);
-    canard.position.set(side * 0.68, 0.08, -1.25);
-    canard.rotation.y = side * -0.45;
+    const canardGeo = createCurvedBladeGeometry(
+      [0, -0.14],
+      [
+        [0.42, -0.06, 0.84, 0.16],
+        [0.62, 0.28, 0.02, 0.14],
+      ],
+      0.045,
+      0.018
+    );
+    canardGeo.rotateX(Math.PI / 2);
+    const canard = new THREE.Mesh(canardGeo, secondaryArmorMat);
+    canard.scale.x = side;
+    canard.position.set(side * 0.42, 0.08, -1.28);
     canard.rotation.z = side * 0.12;
     group.add(canard);
 
-    const canardTrim = new THREE.Mesh(new THREE.BoxGeometry(0.77, 0.03, 0.06), trimSteelMat);
-    canardTrim.position.set(side * 0.68, 0.095, -1.4);
-    canardTrim.rotation.y = side * -0.45;
-    canardTrim.rotation.z = side * 0.12;
-    group.add(canardTrim);
-
-    // Recessed intake cowl (top/bottom/outer walls framing a dark tunnel)
-    const intakeHousing = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.32, 1.32), secondaryArmorMat);
-    intakeHousing.position.set(side * 0.56, 0.06, -0.32);
+    // Sculpted lofted cheek intake housing
+    const intakeHousing = new THREE.Mesh(
+      createLoftedHullGeometry([
+        { z: -1.04, x: side * 0.54, y: 0.04, rx: 0.18, ry: 0.14, bevelPow: 0.85 },
+        { z: -0.35, x: side * 0.62, y: 0.08, rx: 0.24, ry: 0.2, bevelPow: 0.72, topPinch: 0.25 },
+        { z: 0.46, x: side * 0.56, y: 0.06, rx: 0.19, ry: 0.16, bevelPow: 0.8 },
+      ], 8),
+      secondaryArmorMat
+    );
     group.add(intakeHousing);
 
-    const intakeTunnel = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.2, 0.12), cockpitInteriorMat);
-    intakeTunnel.position.set(side * 0.56, 0.06, -0.95);
+    const intakeTunnel = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.18, 0.12), cockpitInteriorMat);
+    intakeTunnel.position.set(side * 0.54, 0.04, -1.01);
     group.add(intakeTunnel);
 
-    // Compressor vanes inside intake
     for (let v = -1; v <= 1; v++) {
-      const vane = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.025, 0.08), trimSteelMat);
-      vane.position.set(side * 0.56, 0.06 + v * 0.06, -0.99);
+      const vane = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.022, 0.06), trimSteelMat);
+      vane.position.set(side * 0.54, 0.04 + v * 0.055, -1.05);
       group.add(vane);
     }
 
-    const intakeGlow = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.045, 0.04), neonAccentMat);
-    intakeGlow.position.set(side * 0.56, 0.17, -0.99);
+    const intakeGlow = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.04, 0.035), neonAccentMat);
+    intakeGlow.position.set(side * 0.54, 0.13, -1.05);
     group.add(intakeGlow);
-
-    // Wing-root trailing flap hinge fairings
-    for (const fx of [0.95, 1.5]) {
-      const fairing = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.04, 0.52, 8), darkFrameMat);
-      fairing.rotation.x = Math.PI / 2;
-      fairing.position.set(side * fx, -0.1, 0.65);
-      group.add(fairing);
-    }
   }
 
-  // 2. Stepped Central Fuselage Spine, Radiator Louvers & Machined Conduit
-  const spineWidth = jetId === 'valkyrie' || jetId === 'shogun_mk9' ? 1.18 : 0.84;
-  const spineMesh = new THREE.Mesh(new THREE.BoxGeometry(spineWidth, 0.4, 3.12), hullMat);
-  spineMesh.position.set(0, 0.12, -0.1);
-  group.add(spineMesh);
+  // 2. Sculpted Lofted Armored Carapace Spine & Recessed Circular Dorsal Vents
+  const isHeavy = jetId === 'valkyrie' || jetId === 'shogun_mk9';
+  const isSleek = jetId === 'phantom' || jetId === 'cyber_kitsune' || jetId === 'chrono';
+  const spineHalfW = isHeavy ? 0.66 : isSleek ? 0.42 : 0.5;
+  const spineHump = isHeavy ? 0.48 : isSleek ? 0.34 : 0.4;
 
-  // Side fuselage chamfered shoulders
-  for (const side of [-1, 1]) {
-    const chine = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.24, 2.75), trimSteelMat);
-    chine.position.set(side * (spineWidth * 0.5 + 0.04), 0.12, -0.05);
-    chine.rotation.z = side * -0.45;
-    group.add(chine);
-  }
+  const carapaceGeo = createLoftedHullGeometry(
+    [
+      { z: -1.78, y: 0.08, rx: spineHalfW * 0.58, ry: 0.19, topPinch: 0.45, bottomFlat: 0.4, bevelPow: 0.72 },
+      { z: -0.95, y: 0.15, rx: spineHalfW * 0.92, ry: spineHump * 0.78, topPinch: 0.38, bottomFlat: 0.52, bevelPow: 0.66 },
+      { z: -0.1, y: 0.22, rx: spineHalfW * 1.05, ry: spineHump, topPinch: 0.32, bottomFlat: 0.55, bevelPow: 0.64, dorsalNotch: 0.08 },
+      { z: 0.85, y: 0.18, rx: spineHalfW * 0.86, ry: spineHump * 0.82, topPinch: 0.36, bottomFlat: 0.48, bevelPow: 0.72 },
+      { z: 1.56, y: 0.1, rx: spineHalfW * 0.56, ry: 0.24, topPinch: 0.4, bottomFlat: 0.42, bevelPow: 0.78 },
+    ],
+    14,
+    0.45
+  );
+  const carapaceMesh = new THREE.Mesh(carapaceGeo, hullMat);
+  group.add(carapaceMesh);
 
-  const upperDeck = new THREE.Mesh(new THREE.BoxGeometry(spineWidth * 0.68, 0.18, 2.38), darkFrameMat);
-  upperDeck.position.set(0, 0.34, 0.08);
-  group.add(upperDeck);
+  // Dark recessed underbelly keel + internal core seam visible along flanks
+  const bellyKeel = new THREE.Mesh(
+    createLoftedHullGeometry([
+      { z: -1.45, y: -0.08, rx: 0.36, ry: 0.12, bottomFlat: 0.6, bevelPow: 0.85 },
+      { z: 0.12, y: -0.12, rx: 0.54, ry: 0.18, bottomFlat: 0.7, bevelPow: 0.82 },
+      { z: 1.38, y: -0.06, rx: 0.4, ry: 0.14, bottomFlat: 0.55, bevelPow: 0.88 },
+    ], 10),
+    darkFrameMat
+  );
+  group.add(bellyKeel);
 
-  // Dorsal heat-sink cooling louvers along rear reactor deck
-  for (let lv = 0; lv < 5; lv++) {
-    const louver = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.065, 0.11), trimSteelMat);
-    louver.position.set(0, 0.44, 0.42 + lv * 0.21);
-    louver.rotation.x = -0.32;
-    group.add(louver);
-  }
+  // Signature recessed circular dorsal exhaust/vent ports (straight from reference ship!)
+  addDorsalVentPorts(
+    group,
+    [
+      { x: 0, y: spineHump * 0.96 + 0.15, z: 0.42, r: isHeavy ? 0.16 : 0.12, tiltX: 0.14 },
+      { x: 0, y: spineHump * 0.82 + 0.14, z: 0.82, r: isHeavy ? 0.13 : 0.095, tiltX: 0.22 },
+      { x: 0, y: spineHump * 0.68 + 0.12, z: 1.16, r: 0.075, tiltX: 0.28 },
+    ],
+    trimSteelMat,
+    darkFrameMat,
+    neonAccentMat
+  );
 
   // Subtle recessed reactor conduit slit
-  const coreConduit = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.04, 1.55), neonAccentMat);
-  coreConduit.position.set(0, 0.45, 0.66);
+  const coreConduit = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.03, 0.85), neonAccentMat);
+  coreConduit.position.set(0, spineHump * 0.78 + 0.14, 1.05);
+  coreConduit.rotation.x = 0.22;
   group.add(coreConduit);
 
-  // 3. Sculpted Nose Cone & Pitot/Sensor Array
-  if (jetId === 'phantom' || jetId === 'cyber_kitsune') {
-    for (const side of [-1, 1]) {
-      const spear = new THREE.Mesh(new THREE.ConeGeometry(0.22, 1.78, 6), hullMat);
-      spear.rotation.x = -Math.PI / 2;
-      spear.position.set(side * 0.35, 0.06, -2.24);
-      group.add(spear);
-
-      const bladeTrim = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 1.55), trimSteelMat);
-      bladeTrim.position.set(side * 0.35, 0.18, -2.05);
-      group.add(bladeTrim);
-
-      const bladeGlow = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.035, 1.3), neonAccentMat);
-      bladeGlow.position.set(side * 0.35, 0.205, -2.0);
-      group.add(bladeGlow);
-    }
-    const centerProbe = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.085, 0.96, 8), trimSteelMat);
-    centerProbe.rotation.x = -Math.PI / 2;
-    centerProbe.position.set(0, 0.1, -1.92);
-    group.add(centerProbe);
+  // 3. Sculpted Split Mandible Prows / Needle Nose Variants
+  if (jetId === 'phantom' || jetId === 'cyber_kitsune' || jetId === 'vanguard' || jetId === 'shogun_mk9') {
+    // Iconic split-forked armored mandible prow revealing a glowing inner energy throat
+    addSplitMandibleProw(group, {
+      forwardDir: -1,
+      zStart: -1.42,
+      length: jetId === 'phantom' || jetId === 'cyber_kitsune' ? 1.65 : 1.32,
+      spread: jetId === 'shogun_mk9' ? 0.44 : 0.3,
+      width: jetId === 'shogun_mk9' ? 0.28 : 0.2,
+      height: jetId === 'shogun_mk9' ? 0.26 : 0.19,
+      yOffset: 0.08,
+      armorMat: hullMat,
+      innerMat: darkFrameMat,
+      glowMat: neonAccentMat,
+    });
   } else {
-    const noseGeo = new THREE.ConeGeometry(0.41, 1.52, 8);
-    noseGeo.rotateX(-Math.PI / 2);
+    // Sculpted aerodynamic lofted nose cowl with recessed chin vent
+    const noseGeo = createLoftedHullGeometry(
+      [
+        { z: -1.46, y: 0.09, rx: 0.42, ry: 0.22, topPinch: 0.38, bottomFlat: 0.45, bevelPow: 0.68 },
+        { z: -2.08, y: 0.07, rx: 0.31, ry: 0.16, topPinch: 0.44, bottomFlat: 0.5, bevelPow: 0.72 },
+        { z: -2.68, y: 0.05, rx: 0.14, ry: 0.09, topPinch: 0.5, bevelPow: 0.78 },
+        { z: -3.02, y: 0.05, rx: 0.03, ry: 0.03, bevelPow: 0.9 },
+      ],
+      12,
+      0.55
+    );
     const noseMesh = new THREE.Mesh(noseGeo, hullMat);
-    noseMesh.position.set(0, 0.08, -2.1);
     group.add(noseMesh);
-
-    // Metallic pitot probe tip + anti-glare black nose strip
-    const tipCap = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.38, 8), darkFrameMat);
-    tipCap.rotation.x = -Math.PI / 2;
-    tipCap.position.set(0, 0.08, -2.86);
-    group.add(tipCap);
 
     const pitot = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.025, 0.42, 6), trimSteelMat);
     pitot.rotation.x = -Math.PI / 2;
-    pitot.position.set(0, 0.08, -3.14);
+    pitot.position.set(0, 0.05, -3.14);
     group.add(pitot);
 
-    const noseStrip = new THREE.Mesh(new THREE.BoxGeometry(0.055, 0.035, 1.05), neonAccentMat);
-    noseStrip.position.set(0, 0.24, -1.95);
-    noseStrip.rotation.x = 0.24;
+    const noseStrip = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.03, 1.05), neonAccentMat);
+    noseStrip.position.set(0, 0.2, -1.96);
+    noseStrip.rotation.x = 0.16;
     group.add(noseStrip);
 
     for (const side of [-1, 1]) {
-      const whisker = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.045, 0.72), trimSteelMat);
-      whisker.position.set(side * 0.26, 0.06, -2.22);
+      const whisker = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.045, 0.76), trimSteelMat);
+      whisker.position.set(side * 0.28, 0.06, -2.14);
+      whisker.rotation.y = side * -0.14;
       group.add(whisker);
     }
   }
@@ -1177,20 +1507,27 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
     return mat;
   };
 
-  // Realistic weathered combat alloy palettes with slightly lifted midtones for dark-space readability
+  // Dark weathered forged gunmetal/ironclad alloy with glowing crimson-orange etched seams
+  // matching the armored biomechanical starfighter reference while staying sharply readable.
   const armorHex =
     kind === 'bomber'
-      ? 0xb83846
+      ? 0x6b2832
       : kind === 'gunship'
-      ? 0xc86428
+      ? 0x564642
       : kind === 'dreadnought' && levelSeed >= 13
-      ? 0xa87836
+      ? 0x6e5430
       : kind === 'dreadnought'
-      ? 0x5c6675
-      : 0xd06e28;
+      ? 0x3b414c
+      : 0x4b4e57;
 
-  const armorEmissiveHex =
-    kind === 'bomber' ? 0x450e1c : kind === 'gunship' ? 0x3d1907 : kind === 'dreadnought' ? 0x221c18 : 0x3f1b06;
+  const seamGlowHex =
+    kind === 'bomber'
+      ? 0xff2e52
+      : kind === 'gunship'
+      ? 0xff5a1a
+      : kind === 'dreadnought'
+      ? 0xff4a18
+      : 0xff3b18;
 
   // Shared single material instances per role so merge+cache combines all parts into ~6-8 draw calls!
   const sharedPrimaryArmorMat = attachEnemyRim(
@@ -1198,53 +1535,54 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
       color: armorHex,
       map: enemyTex.map,
       bumpMap: enemyTex.bumpMap,
-      bumpScale: 0.055,
+      bumpScale: 0.068,
       roughnessMap: enemyTex.roughnessMap,
-      metalness: 0.68,
-      roughness: 0.58,
-      envMapIntensity: 1.4,
-      emissive: armorEmissiveHex,
-      emissiveIntensity: 0.22,
+      metalness: 0.78,
+      roughness: 0.5,
+      envMapIntensity: 1.55,
+      emissive: seamGlowHex,
+      emissiveMap: enemyTex.emissiveMap,
+      emissiveIntensity: kind === 'dreadnought' ? 1.15 : 1.38,
     }),
-    2.15
+    2.1
   );
   const sharedContrastSteelMat = attachEnemyRim(
     new THREE.MeshStandardMaterial({
-      color: 0x8996a6,
+      color: 0x7a8594,
       map: trimTex.map,
       bumpMap: trimTex.bumpMap,
-      bumpScale: 0.036,
+      bumpScale: 0.042,
       roughnessMap: trimTex.roughnessMap,
-      metalness: 0.84,
-      roughness: 0.44,
-      envMapIntensity: 1.5,
-      emissive: 0x161c26,
-      emissiveIntensity: 0.16,
+      metalness: 0.88,
+      roughness: 0.38,
+      envMapIntensity: 1.65,
+      emissive: seamGlowHex,
+      emissiveIntensity: 0.14,
     }),
-    2.35
+    2.25
   );
   const sharedDarkGunmetalMat = attachEnemyRim(
     new THREE.MeshStandardMaterial({
-      color: 0x2a313c,
+      color: 0x1d2129,
       bumpMap: trimTex.bumpMap,
-      bumpScale: 0.03,
-      metalness: 0.8,
-      roughness: 0.42,
-      envMapIntensity: 1.25,
-      emissive: 0x120a08,
-      emissiveIntensity: 0.08,
+      bumpScale: 0.032,
+      metalness: 0.76,
+      roughness: 0.48,
+      envMapIntensity: 1.18,
+      emissive: 0x260906,
+      emissiveIntensity: 0.25,
     }),
-    2.6
+    2.55
   );
   const sharedEnemyCanopyMat = new THREE.MeshPhysicalMaterial({
-    color: 0x120c0c,
+    color: 0x100808,
     metalness: 0.22,
-    roughness: 0.07,
+    roughness: 0.06,
     clearcoat: 1.0,
     clearcoatRoughness: 0.03,
-    envMapIntensity: 2.1,
+    envMapIntensity: 2.2,
     emissive: kind === 'bomber' ? 0xff2e55 : 0xff5a1a,
-    emissiveIntensity: 0.52,
+    emissiveIntensity: 0.62,
   });
 
   const edgeAccentHex =
@@ -1259,8 +1597,8 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
   const sharedEdgeNeonMat = new THREE.MeshStandardMaterial({
     color: 0xffd7ba,
     emissive: edgeAccentHex,
-    emissiveIntensity: 1.45,
-    roughness: 0.18,
+    emissiveIntensity: 1.65,
+    roughness: 0.16,
     metalness: 0.15,
   });
 
@@ -1273,7 +1611,7 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
   const coreGlowMat = new THREE.MeshStandardMaterial({
     color: 0xfff3e0,
     emissive: kind === 'bomber' ? 0xff2a44 : 0xff4a12,
-    emissiveIntensity: 1.85,
+    emissiveIntensity: 1.95,
     roughness: 0.12,
     metalness: 0.08,
   });
@@ -1283,7 +1621,7 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
   const sharedPortGlowMat = new THREE.MeshBasicMaterial({
     color: kind === 'golden_drone' ? 0x38bdf8 : 0xff4518,
     transparent: true,
-    opacity: 0.62,
+    opacity: 0.64,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
   });
@@ -1347,63 +1685,104 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
       color: 0xd9a72e,
       map: trimTex.map,
       bumpMap: trimTex.bumpMap,
-      bumpScale: 0.03,
+      bumpScale: 0.036,
       roughnessMap: trimTex.roughnessMap,
       metalness: 0.96,
-      roughness: 0.28,
-      clearcoat: 0.55,
-      envMapIntensity: 1.75,
+      roughness: 0.26,
+      clearcoat: 0.62,
+      envMapIntensity: 1.85,
       emissive: 0x784b06,
       emissiveIntensity: 0.28,
     });
     const whiteTrimMat = new THREE.MeshStandardMaterial({
       color: 0xfef08a,
       emissive: 0xf59e0b,
-      emissiveIntensity: 1.1,
+      emissiveIntensity: 1.2,
       roughness: 0.2,
       metalness: 0.45,
     });
     const cyanCoreMat = new THREE.MeshStandardMaterial({
       color: 0xe0f2fe,
       emissive: 0x38bdf8,
-      emissiveIntensity: 1.65,
+      emissiveIntensity: 1.75,
       roughness: 0.12,
       metalness: 0.15,
     });
 
-    const coreBody = new THREE.Mesh(new THREE.OctahedronGeometry(0.95, 1), goldHullMat);
-    coreBody.scale.set(1.22, 0.68, 1.42);
-    registerHit(coreBody);
-    group.add(coreBody);
+    // Sculpted teardrop relic carapace
+    const body = new THREE.Mesh(
+      createLoftedHullGeometry([
+        { z: -1.35, y: 0.02, rx: 0.22, ry: 0.18, bevelPow: 0.72 },
+        { z: -0.55, y: 0.08, rx: 0.72, ry: 0.44, topPinch: 0.35, bevelPow: 0.62 },
+        { z: 0.35, y: 0.1, rx: 0.88, ry: 0.5, topPinch: 0.3, bevelPow: 0.58 },
+        { z: 1.02, y: 0.06, rx: 0.52, ry: 0.32, bevelPow: 0.7 },
+      ], 12),
+      goldHullMat
+    );
+    registerHit(body);
+    group.add(body);
 
-    const haloRing = new THREE.Mesh(new THREE.TorusGeometry(1.55, 0.09, 10, 32), contrastSteelMat());
-    haloRing.rotation.x = Math.PI / 2;
+    // Split forward cradle jaws framing the glowing cyan core
+    addSplitMandibleProw(group, {
+      forwardDir: 1,
+      zStart: 0.58,
+      length: 0.92,
+      spread: 0.42,
+      width: 0.22,
+      height: 0.24,
+      yOffset: 0.05,
+      armorMat: goldHullMat,
+      innerMat: darkGunmetalMat(),
+      glowMat: cyanCoreMat,
+      registerHit,
+    });
+
+    // Dual angled halo arcs
+    const haloRing = new THREE.Mesh(new THREE.TorusGeometry(1.58, 0.085, 8, 28), contrastSteelMat());
+    haloRing.rotation.x = Math.PI / 2 - 0.14;
     registerHit(haloRing);
     group.add(haloRing);
 
-    const glowRing = new THREE.Mesh(new THREE.TorusGeometry(1.55, 0.038, 8, 32), whiteTrimMat);
-    glowRing.rotation.x = Math.PI / 2;
+    const glowRing = new THREE.Mesh(new THREE.TorusGeometry(1.58, 0.036, 8, 28), whiteTrimMat);
+    glowRing.rotation.x = Math.PI / 2 - 0.14;
     glowRing.position.y = 0.05;
     group.add(glowRing);
 
+    // Curved crescent winglet blades
+    const finGeo = createCurvedBladeGeometry(
+      [0.45, -0.5],
+      [
+        [1.45, -0.35, 2.22, 0.35],
+        [1.92, 0.72, 1.08, 0.35],
+        [0.45, 0.22],
+      ],
+      0.1,
+      0.03
+    );
+    finGeo.rotateX(Math.PI / 2);
     for (const side of [-1, 1]) {
-      const wing = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.16, 0.86), goldHullMat);
-      wing.position.set(side * 1.4, 0, -0.15);
-      wing.rotation.z = side * 0.28;
+      const wing = new THREE.Mesh(finGeo, goldHullMat);
+      wing.scale.x = side;
+      wing.rotation.z = side * 0.24;
       registerHit(wing);
       group.add(wing);
 
-      const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.26, 0.82, 12), contrastSteelMat());
-      pod.rotation.x = Math.PI / 2;
-      pod.position.set(side * 2.02, 0.12, -0.12);
-      registerHit(pod);
-      group.add(pod);
+      const nacelle = new THREE.Mesh(
+        createLoftedHullGeometry([
+          { z: -0.95, x: side * 1.98, y: 0.08, rx: 0.14, ry: 0.14, bevelPow: 0.8 },
+          { z: -0.1, x: side * 2.02, y: 0.12, rx: 0.24, ry: 0.22, bevelPow: 0.68 },
+          { z: 0.48, x: side * 1.92, y: 0.08, rx: 0.12, ry: 0.12, bevelPow: 0.82 },
+        ], 10),
+        contrastSteelMat()
+      );
+      registerHit(nacelle);
+      group.add(nacelle);
 
       addEnemyThruster(side * 0.9, 0, -1.05, 0.16, 0.95, 0x38bdf8);
     }
 
     const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.42, 0), cyanCoreMat);
-    core.position.set(0, 0.08, 1.25);
+    core.position.set(0, 0.08, 1.18);
     registerHit(core);
     group.add(core);
 
@@ -1414,289 +1793,468 @@ totalEmissiveRadiance += uRimColor * _rimFactor;`
   }
 
   if (kind === 'scout') {
-    const wingShape = createCyberWingShape(1.65, 1.88, -0.25);
-    const wingGeo = new THREE.ExtrudeGeometry(wingShape, {
-      depth: 0.17,
-      bevelEnabled: true,
-      bevelThickness: 0.055,
-      bevelSize: 0.045,
-      bevelSegments: 2,
+    // Directly inspired by the reference ship: sculpted dark biomechanical carapace,
+    // arched dorsal spine with circular vents, glowing red mid-hull cavity, split
+    // mandible prow (+Z), swept curved shoulder cowls, and elongated tail boom (-Z)!
+    const cowlGeo = createLoftedHullGeometry([
+      { z: -0.58, y: 0.14, rx: 0.56, ry: 0.34, topPinch: 0.35, bottomFlat: 0.4, bevelPow: 0.64 },
+      { z: -0.05, y: 0.28, rx: 0.78, ry: 0.54, topPinch: 0.42, bottomFlat: 0.48, bevelPow: 0.6 },
+      { z: 0.58, y: 0.22, rx: 0.68, ry: 0.46, topPinch: 0.38, bottomFlat: 0.42, bevelPow: 0.62 },
+      { z: 1.06, y: 0.1, rx: 0.36, ry: 0.24, topPinch: 0.42, bevelPow: 0.72 },
+    ], 12, 0.55);
+    const carapace = new THREE.Mesh(cowlGeo, primaryArmorMat());
+    registerHit(carapace);
+    group.add(carapace);
+
+    // Recessed dark chassis + glowing crimson-orange reactor cavity exposed under carapace
+    const coreCavity = new THREE.Mesh(
+      createLoftedHullGeometry([
+        { z: -0.95, y: 0.0, rx: 0.32, ry: 0.22, bevelPow: 0.85 },
+        { z: 0.15, y: 0.02, rx: 0.52, ry: 0.28, bevelPow: 0.8 },
+        { z: 0.92, y: 0.0, rx: 0.34, ry: 0.2, bevelPow: 0.85 },
+      ], 10),
+      darkGunmetalMat()
+    );
+    group.add(coreCavity);
+
+    // Signature recessed circular dorsal vents along arched spine
+    addDorsalVentPorts(
+      group,
+      [
+        { x: 0, y: 0.78, z: 0.04, r: 0.15, tiltX: -0.08 },
+        { x: 0, y: 0.72, z: -0.34, r: 0.12, tiltX: -0.24 },
+      ],
+      contrastSteelMat(),
+      darkGunmetalMat(),
+      edgeNeonMat()
+    );
+
+    // Elongated tapered articulated tail boom (-Z) with hollow vent slits
+    const tailBoom = new THREE.Mesh(
+      createLoftedHullGeometry([
+        { z: -2.05, y: 0.12, rx: 0.14, ry: 0.12, bevelPow: 0.82 },
+        { z: -1.42, y: 0.14, rx: 0.24, ry: 0.18, topPinch: 0.38, bevelPow: 0.72 },
+        { z: -0.62, y: 0.12, rx: 0.42, ry: 0.26, topPinch: 0.35, bevelPow: 0.68 },
+      ], 10, 0.55),
+      primaryArmorMat()
+    );
+    registerHit(tailBoom);
+    group.add(tailBoom);
+
+    const tailCollar = new THREE.Mesh(new THREE.TorusGeometry(0.21, 0.042, 6, 12), contrastSteelMat());
+    tailCollar.position.set(0, 0.13, -1.22);
+    group.add(tailCollar);
+
+    const tailGlow = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.08, 0.92), edgeNeonMat());
+    tailGlow.position.set(0, 0.04, -1.22);
+    group.add(tailGlow);
+
+    // Split curved armored mandible prow pointing forward (+Z)
+    addSplitMandibleProw(group, {
+      forwardDir: 1,
+      zStart: 0.62,
+      length: 1.48,
+      spread: 0.38,
+      width: 0.26,
+      height: 0.28,
+      yOffset: 0.02,
+      armorMat: primaryArmorMat(),
+      innerMat: darkGunmetalMat(),
+      glowMat: edgeNeonMat(),
+      registerHit,
     });
-    wingGeo.rotateX(Math.PI / 2);
-    wingGeo.center();
-    applyBoxUvScale(wingGeo, 0.5);
-    const wings = new THREE.Mesh(wingGeo, primaryArmorMat());
-    registerHit(wings);
-    group.add(wings);
 
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.44, 2.08), contrastSteelMat());
-    body.position.set(0, 0.08, 0);
-    registerHit(body);
-    group.add(body);
-
-    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.32, 0.85, 6), primaryArmorMat());
-    nose.rotation.x = Math.PI / 2;
-    nose.position.set(0, 0.05, 1.38);
-    registerHit(nose);
-    group.add(nose);
-
-    // Armored reflective interceptor visor
-    const visor = new THREE.Mesh(new THREE.SphereGeometry(0.28, 14, 10), enemyCanopyMat());
-    visor.scale.set(1.0, 0.62, 1.65);
-    visor.position.set(0, 0.28, 0.55);
-    group.add(visor);
+    // Swept organic shoulder pauldrons & curved side fin blades
+    const shoulderBladeGeo = createCurvedBladeGeometry(
+      [0.32, -0.58],
+      [
+        [1.18, -0.35, 1.72, 0.48],
+        [1.82, 0.96, 1.24, 0.85],
+        [0.64, 0.45, 0.35, 0.18],
+      ],
+      0.12,
+      0.036
+    );
+    shoulderBladeGeo.rotateX(Math.PI / 2);
 
     for (const side of [-1, 1]) {
-      const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.22, 1.35, 10), darkGunmetalMat());
-      pod.rotation.x = Math.PI / 2;
-      pod.position.set(side * 1.0, -0.02, 0.15);
-      registerHit(pod);
-      group.add(pod);
+      const shoulder = new THREE.Mesh(
+        createLoftedHullGeometry([
+          { z: -0.78, x: side * 0.72, y: 0.06, rx: 0.16, ry: 0.14, bevelPow: 0.8 },
+          { z: -0.05, x: side * 0.92, y: 0.12, rx: 0.36, ry: 0.28, topPinch: 0.42, bevelPow: 0.64 },
+          { z: 0.62, x: side * 0.8, y: 0.08, rx: 0.26, ry: 0.2, bevelPow: 0.72 },
+        ], 10),
+        contrastSteelMat()
+      );
+      registerHit(shoulder);
+      group.add(shoulder);
 
-      const tipFin = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.36, 1.08), contrastSteelMat());
-      tipFin.position.set(side * 1.58, 0.16, -0.15);
-      tipFin.rotation.z = side * -0.18;
-      registerHit(tipFin);
-      group.add(tipFin);
+      const blade = new THREE.Mesh(shoulderBladeGeo, primaryArmorMat());
+      blade.scale.x = side;
+      blade.position.set(side * 0.22, 0.02, -0.06);
+      blade.rotation.z = side * -0.22;
+      registerHit(blade);
+      group.add(blade);
 
-      const finLight = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.06, 0.72), edgeNeonMat());
-      finLight.position.set(side * 1.58, 0.34, -0.12);
+      // Glowing ventral intake/weapon slit facing player
+      const finLight = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.06, 0.88), edgeNeonMat());
+      finLight.position.set(side * 1.18, 0.04, 0.28);
+      finLight.rotation.y = side * -0.28;
       group.add(finLight);
 
-      addEnemyThruster(side * 0.42, 0.04, -1.06, 0.16, 1.05, 0xff4518);
-      // Glowing red-orange wingtip weapon ports facing player
-      addPortGlow(side * 1.0, -0.02, 0.86, 0.18, 0xff4818, 0.78);
+      addEnemyThruster(side * 0.44, 0.04, -1.04, 0.16, 1.12, 0xff4518);
+      addPortGlow(side * 0.94, 0.02, 0.88, 0.2, 0xff4818, 0.82);
     }
 
-    const core = new THREE.Mesh(new THREE.SphereGeometry(0.26, 12, 12), coreGlowMat);
-    core.position.set(0, 0.06, 1.02);
+    // Glowing recessed reactor core inside split prow mouth
+    const core = new THREE.Mesh(new THREE.SphereGeometry(0.27, 12, 12), coreGlowMat);
+    core.position.set(0, 0.02, 1.06);
     registerHit(core);
     group.add(core);
-    addPortGlow(0, 0.06, 1.06, 0.46, 0xff4518, 0.48);
+    addPortGlow(0, 0.02, 1.12, 0.52, 0xff4518, 0.52);
 
-    const telegraphHalo = makeTelegraphHalo(1.35, 1.1);
+    const telegraphHalo = makeTelegraphHalo(1.4, 1.25);
     const baseScale = 1.28;
     group.scale.setScalar(baseScale);
     return { group, hitMeshes, baseMaterials: [], coreMesh: core, telegraphHalo, baseEmissives, baseEmissiveIntensities, baseScale };
   }
 
   if (kind === 'bomber') {
-    const hull = new THREE.Mesh(new THREE.CylinderGeometry(1.12, 1.38, 2.45, 8), primaryArmorMat());
-    hull.rotation.x = Math.PI / 2;
+    // Broad sculpted Scarab/Manta heavy carrier with curved overhanging carapace,
+    // slung dual torpedo blister pods, recessed dorsal vents, and forked tail.
+    const hull = new THREE.Mesh(
+      createLoftedHullGeometry([
+        { z: -1.65, y: 0.12, rx: 0.58, ry: 0.42, topPinch: 0.35, bevelPow: 0.72 },
+        { z: -0.78, y: 0.24, rx: 1.48, ry: 0.84, topPinch: 0.28, bottomFlat: 0.42, bevelPow: 0.62, dorsalNotch: 0.08 },
+        { z: 0.25, y: 0.22, rx: 1.62, ry: 0.86, topPinch: 0.25, bottomFlat: 0.48, bevelPow: 0.6 },
+        { z: 1.18, y: 0.08, rx: 1.08, ry: 0.56, topPinch: 0.32, bevelPow: 0.68 },
+        { z: 1.72, y: -0.02, rx: 0.48, ry: 0.28, bevelPow: 0.78 },
+      ], 14, 0.45),
+      primaryArmorMat()
+    );
     registerHit(hull);
     group.add(hull);
 
-    const wing = new THREE.Mesh(new THREE.BoxGeometry(4.55, 0.3, 1.48), contrastSteelMat());
-    wing.position.set(0, 0.15, 0);
-    registerHit(wing);
-    group.add(wing);
+    // Swept manta-style curved heavy wing shells
+    const mantaGeo = createCurvedBladeGeometry(
+      [0.65, -0.95],
+      [
+        [1.92, -0.78, 2.68, -0.15],
+        [2.85, 0.48, 2.15, 0.92],
+        [1.22, 0.96, 0.68, 0.56],
+      ],
+      0.24,
+      0.065,
+      0.4
+    );
+    mantaGeo.rotateX(Math.PI / 2);
 
-    // Armored dorsal bridge hump & twin stabilizer fins
-    const dorsalPlate = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.42, 1.8), darkGunmetalMat());
-    dorsalPlate.position.set(0, 0.92, -0.1);
-    registerHit(dorsalPlate);
-    group.add(dorsalPlate);
+    // Recessed dorsal circular reactor vents
+    addDorsalVentPorts(
+      group,
+      [
+        { x: -0.45, y: 1.0, z: -0.25, r: 0.2, tiltX: -0.1 },
+        { x: 0.45, y: 1.0, z: -0.25, r: 0.2, tiltX: -0.1 },
+        { x: 0, y: 0.96, z: -0.78, r: 0.24, tiltX: -0.22 },
+      ],
+      contrastSteelMat(),
+      darkGunmetalMat(),
+      edgeNeonMat()
+    );
 
-    const dorsalLight = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.12, 1.85), edgeNeonMat());
-    dorsalLight.position.set(0, 1.14, -0.05);
-    registerHit(dorsalLight);
-    group.add(dorsalLight);
-
-    const cockpit = new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.34, 0.65), enemyCanopyMat());
-    cockpit.position.set(0, 0.65, 1.0);
+    const cockpit = new THREE.Mesh(
+      createLoftedHullGeometry([
+        { z: 0.45, y: 0.58, rx: 0.52, ry: 0.24, bevelPow: 0.7 },
+        { z: 1.24, y: 0.42, rx: 0.34, ry: 0.16, bevelPow: 0.8 },
+      ], 10),
+      enemyCanopyMat()
+    );
     group.add(cockpit);
 
     for (const side of [-1, 1]) {
-      const bay = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.54, 1.75, 10), primaryArmorMat());
-      bay.rotation.x = Math.PI / 2;
-      bay.position.set(side * 1.62, -0.24, 0.18);
-      registerHit(bay);
-      group.add(bay);
+      const wing = new THREE.Mesh(mantaGeo, contrastSteelMat());
+      wing.scale.x = side;
+      wing.position.set(side * 0.05, 0.12, -0.05);
+      wing.rotation.z = side * -0.12;
+      registerHit(wing);
+      group.add(wing);
 
-      const bayCap = new THREE.Mesh(new THREE.SphereGeometry(0.46, 12, 10), darkGunmetalMat());
-      bayCap.position.set(side * 1.62, -0.24, 1.02);
-      registerHit(bayCap);
-      group.add(bayCap);
+      // Slung sculpted torpedo/bomb blister pod under each wing
+      const pod = new THREE.Mesh(
+        createLoftedHullGeometry([
+          { z: -1.18, x: side * 1.62, y: -0.32, rx: 0.26, ry: 0.26, bevelPow: 0.78 },
+          { z: -0.22, x: side * 1.62, y: -0.32, rx: 0.54, ry: 0.46, bevelPow: 0.65 },
+          { z: 0.85, x: side * 1.62, y: -0.3, rx: 0.48, ry: 0.42, bevelPow: 0.68 },
+          { z: 1.38, x: side * 1.62, y: -0.28, rx: 0.24, ry: 0.22, bevelPow: 0.82 },
+        ], 10),
+        primaryArmorMat()
+      );
+      registerHit(pod);
+      group.add(pod);
 
-      const wingFin = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.52, 1.48), primaryArmorMat());
-      wingFin.position.set(side * 2.26, 0.18, 0);
-      registerHit(wingFin);
-      group.add(wingFin);
+      // Curved downward wingtip guard claw
+      const claw = new THREE.Mesh(
+        createLoftedHullGeometry([
+          { z: -0.78, x: side * 2.55, y: 0.04, rx: 0.16, ry: 0.26, bevelPow: 0.78 },
+          { z: 0.18, x: side * 2.66, y: -0.12, rx: 0.2, ry: 0.34, bevelPow: 0.72 },
+          { z: 0.88, x: side * 2.48, y: -0.22, rx: 0.1, ry: 0.16, bevelPow: 0.85 },
+        ], 8),
+        darkGunmetalMat()
+      );
+      registerHit(claw);
+      group.add(claw);
 
-      const wingBeacon = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 1.1), edgeNeonMat());
-      wingBeacon.position.set(side * 2.34, 0.34, 0);
+      const wingBeacon = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.12, 1.05), edgeNeonMat());
+      wingBeacon.position.set(side * 2.62, 0.16, 0.18);
       group.add(wingBeacon);
 
-      addEnemyThruster(side * 1.25, 0.08, -1.25, 0.28, 1.45, 0xff3b18);
-      // Glowing red-orange torpedo bay ports
-      addPortGlow(side * 1.62, -0.24, 1.46, 0.34, 0xff4218, 0.72);
+      addEnemyThruster(side * 1.25, 0.08, -1.42, 0.3, 1.55, 0xff3b18);
+      addPortGlow(side * 1.62, -0.28, 1.5, 0.36, 0xff4218, 0.76);
     }
 
+    // Ventral glowing payload core tucked under nose arch
     const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.56, 0), coreGlowMat);
-    core.position.set(0, -0.24, 1.28);
+    core.position.set(0, -0.26, 1.38);
     registerHit(core);
     group.add(core);
-    addPortGlow(0, -0.24, 1.32, 0.85, 0xff3d18, 0.46);
+    addPortGlow(0, -0.26, 1.44, 0.88, 0xff3d18, 0.5);
 
-    const telegraphHalo = makeTelegraphHalo(1.85, 1.45);
+    const telegraphHalo = makeTelegraphHalo(1.85, 1.52);
     const baseScale = 1.24;
     group.scale.setScalar(baseScale);
     return { group, hitMeshes, baseMaterials: [], coreMesh: core, telegraphHalo, baseEmissives, baseEmissiveIntensities, baseScale };
   }
 
   if (kind === 'gunship') {
-    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.76, 0.7, 2.42), primaryArmorMat());
-    registerHit(chassis);
-    group.add(chassis);
+    // Heavy Twin-Hull Pincer / Hammerhead Corvette with twin sculpted forward booms
+    // flanking a recessed glowing central siege bay & sweeping armored wing blades.
+    const coreBody = new THREE.Mesh(
+      createLoftedHullGeometry([
+        { z: -1.65, y: 0.05, rx: 0.65, ry: 0.32, bevelPow: 0.75 },
+        { z: -0.55, y: 0.14, rx: 1.08, ry: 0.48, topPinch: 0.25, bottomFlat: 0.5, bevelPow: 0.7 },
+        { z: 0.65, y: 0.12, rx: 0.96, ry: 0.42, bottomFlat: 0.45, bevelPow: 0.72 },
+        { z: 1.18, y: 0.06, rx: 0.58, ry: 0.28, bevelPow: 0.82 },
+      ], 12),
+      primaryArmorMat()
+    );
+    registerHit(coreBody);
+    group.add(coreBody);
 
-    const bridge = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.52, 1.32), contrastSteelMat());
-    bridge.position.set(0, 0.52, -0.22);
+    // Sculpted arched bridge dome
+    const bridge = new THREE.Mesh(
+      createLoftedHullGeometry([
+        { z: -0.95, y: 0.52, rx: 0.36, ry: 0.2, bevelPow: 0.72 },
+        { z: -0.2, y: 0.62, rx: 0.54, ry: 0.3, bevelPow: 0.65 },
+        { z: 0.42, y: 0.54, rx: 0.44, ry: 0.22, bevelPow: 0.72 },
+      ], 10),
+      contrastSteelMat()
+    );
     registerHit(bridge);
     group.add(bridge);
 
-    const bridgeGlass = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.18, 0.28), enemyCanopyMat());
-    bridgeGlass.position.set(0, 0.56, 0.38);
+    const bridgeGlass = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.16, 0.28), enemyCanopyMat());
+    bridgeGlass.position.set(0, 0.62, 0.42);
     group.add(bridgeGlass);
 
-    const wingBeam = new THREE.Mesh(new THREE.BoxGeometry(4.05, 0.28, 1.08), primaryArmorMat());
-    wingBeam.position.set(0, 0, -0.1);
-    registerHit(wingBeam);
-    group.add(wingBeam);
+    // Heavy swept angular gunship wings
+    const wingGeo = createCurvedBladeGeometry(
+      [0.62, -0.78],
+      [
+        [1.55, -0.58, 2.38, -0.2],
+        [2.42, 0.55, 1.55, 0.62],
+        [0.68, 0.45],
+      ],
+      0.22,
+      0.055
+    );
+    wingGeo.rotateX(Math.PI / 2);
 
-    const crest = new THREE.Mesh(new THREE.BoxGeometry(3.75, 0.06, 0.12), edgeNeonMat());
-    crest.position.set(0, 0.17, 0.38);
-    registerHit(crest);
-    group.add(crest);
-
-    // Dorsal radar antenna mast
-    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.045, 0.65, 6), darkGunmetalMat());
-    mast.position.set(-0.28, 1.05, -0.5);
-    group.add(mast);
-
+    // Massive forward twin pincer nacelles flanking central core
     for (const side of [-1, 1]) {
-      const sponson = new THREE.Mesh(new THREE.BoxGeometry(0.66, 0.62, 2.68), contrastSteelMat());
-      sponson.position.set(side * 1.85, 0, 0.2);
-      registerHit(sponson);
-      group.add(sponson);
+      const wing = new THREE.Mesh(wingGeo, primaryArmorMat());
+      wing.scale.x = side;
+      wing.rotation.z = side * -0.08;
+      registerHit(wing);
+      group.add(wing);
 
-      // Heavy machined twin cannon barrels
-      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 1.05, 10), darkGunmetalMat());
+      const boom = new THREE.Mesh(
+        createLoftedHullGeometry([
+          { z: -1.18, x: side * 1.58, y: -0.02, rx: 0.28, ry: 0.26, bevelPow: 0.74 },
+          { z: -0.1, x: side * 1.72, y: 0.04, rx: 0.44, ry: 0.36, topPinch: 0.28, bottomFlat: 0.42, bevelPow: 0.66 },
+          { z: 1.25, x: side * 1.58, y: 0.0, rx: 0.38, ry: 0.32, topPinch: 0.32, bevelPow: 0.7 },
+          { z: 2.08, x: side * 1.28, y: -0.04, rx: 0.22, ry: 0.2, bevelPow: 0.8 },
+        ], 10),
+        contrastSteelMat()
+      );
+      registerHit(boom);
+      group.add(boom);
+
+      // Inner glowing energy conduit facing across central gap
+      const slit = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.14, 1.95), edgeNeonMat());
+      slit.position.set(side * 1.32, 0.02, 0.78);
+      slit.rotation.y = side * -0.1;
+      group.add(slit);
+
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.14, 0.92, 10), darkGunmetalMat());
       barrel.rotation.x = Math.PI / 2;
-      barrel.position.set(side * 1.85, 0, 1.65);
+      barrel.position.set(side * 1.28, -0.04, 2.25);
       registerHit(barrel);
       group.add(barrel);
 
       const cannonTip = new THREE.Mesh(new THREE.SphereGeometry(0.24, 10, 10), coreGlowMat);
-      cannonTip.position.set(side * 1.85, 0, 2.15);
+      cannonTip.position.set(side * 1.28, -0.04, 2.68);
       registerHit(cannonTip);
       group.add(cannonTip);
-      addPortGlow(side * 1.85, 0, 2.18, 0.44, 0xff4518, 0.72);
+      addPortGlow(side * 1.28, -0.04, 2.72, 0.46, 0xff4518, 0.76);
 
-      addEnemyThruster(side * 0.95, 0, -1.35, 0.28, 1.5, 0xff4518);
+      addEnemyThruster(side * 0.95, 0, -1.52, 0.3, 1.55, 0xff4518);
     }
 
-    const core = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.38, 16), coreGlowMat);
+    const core = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.42, 16), coreGlowMat);
     core.rotation.x = Math.PI / 2;
-    core.position.set(0, 0.08, 1.26);
+    core.position.set(0, 0.08, 1.18);
     registerHit(core);
     group.add(core);
-    addPortGlow(0, 0.08, 1.38, 0.78, 0xff4518, 0.48);
+    addPortGlow(0, 0.08, 1.32, 0.82, 0xff4518, 0.52);
 
-    const telegraphHalo = makeTelegraphHalo(1.75, 1.5);
+    const telegraphHalo = makeTelegraphHalo(1.78, 1.55);
     const baseScale = 1.22;
     group.scale.setScalar(baseScale);
     return { group, hitMeshes, baseMaterials: [], coreMesh: core, telegraphHalo, baseEmissives, baseEmissiveIntensities, baseScale };
   }
 
-  // Dreadnought Boss: heavy battleship-class riveted metal hull with superstructure decks, turrets & quad bells
+  // Dreadnought Boss: Monumental sculpted Leviathan capital warship with split armored
+  // ram prow, stepped dorsal reactor spine with circular vents, cathedral wing pauldrons,
+  // flanking sculpted broadside battery booms, and quad aft drive thrusters.
   const scaleFactor = 1.12 + Math.min(0.32, (levelSeed - 1) * 0.016);
-  const mainHull = new THREE.Mesh(new THREE.BoxGeometry(3.58, 1.44, 5.4), primaryArmorMat());
+  const mainHull = new THREE.Mesh(
+    createLoftedHullGeometry([
+      { z: -3.25, y: 0.1, rx: 1.05, ry: 0.56, topPinch: 0.3, bottomFlat: 0.45, bevelPow: 0.74 },
+      { z: -1.65, y: 0.2, rx: 1.88, ry: 0.92, topPinch: 0.28, bottomFlat: 0.52, bevelPow: 0.66 },
+      { z: 0.45, y: 0.22, rx: 2.04, ry: 0.96, topPinch: 0.25, bottomFlat: 0.5, bevelPow: 0.64, dorsalNotch: 0.08 },
+      { z: 2.15, y: 0.06, rx: 1.52, ry: 0.72, topPinch: 0.32, bevelPow: 0.68 },
+      { z: 2.85, y: -0.02, rx: 0.98, ry: 0.48, bevelPow: 0.76 },
+    ], 14, 0.35),
+    primaryArmorMat()
+  );
   registerHit(mainHull);
   group.add(mainHull);
 
-  // Armored sloped bow prow
-  const bow = new THREE.Mesh(new THREE.BoxGeometry(2.6, 1.05, 1.2), contrastSteelMat());
-  bow.position.set(0, -0.04, 2.8);
-  registerHit(bow);
-  group.add(bow);
+  // Monumental split-forked armored ram prow hiding the glowing siege reactor core
+  addSplitMandibleProw(group, {
+    forwardDir: 1,
+    zStart: 1.85,
+    length: 2.45,
+    spread: 1.05,
+    width: 0.62,
+    height: 0.64,
+    yOffset: 0.04,
+    armorMat: contrastSteelMat(),
+    innerMat: darkGunmetalMat(),
+    glowMat: edgeNeonMat(),
+    registerHit,
+  });
 
-  const upperDeck = new THREE.Mesh(new THREE.BoxGeometry(2.26, 1.02, 3.38), contrastSteelMat());
-  upperDeck.position.set(0, 1.04, -0.5);
-  registerHit(upperDeck);
-  group.add(upperDeck);
+  // Stepped dorsal armored spine carapace + recessed circular cooling stacks
+  const upperSpine = new THREE.Mesh(
+    createLoftedHullGeometry([
+      { z: -2.55, y: 0.98, rx: 0.68, ry: 0.42, topPinch: 0.38, bevelPow: 0.68 },
+      { z: -0.95, y: 1.24, rx: 1.12, ry: 0.62, topPinch: 0.35, bevelPow: 0.62 },
+      { z: 0.85, y: 1.1, rx: 0.92, ry: 0.48, topPinch: 0.4, bevelPow: 0.68 },
+      { z: 1.88, y: 0.78, rx: 0.45, ry: 0.24, bevelPow: 0.78 },
+    ], 12, 0.45),
+    contrastSteelMat()
+  );
+  registerHit(upperSpine);
+  group.add(upperSpine);
 
-  // Command tower with lit slit windows & sensor arrays
-  const commandBridge = new THREE.Mesh(new THREE.BoxGeometry(1.36, 0.82, 1.48), primaryArmorMat());
-  commandBridge.position.set(0, 1.82, -1.1);
-  registerHit(commandBridge);
-  group.add(commandBridge);
+  addDorsalVentPorts(
+    group,
+    [
+      { x: 0, y: 1.72, z: -0.1, r: 0.32, tiltX: 0.08 },
+      { x: 0, y: 1.56, z: 0.68, r: 0.26, tiltX: 0.16 },
+      { x: -0.68, y: 1.38, z: -1.15, r: 0.22, tiltX: -0.12 },
+      { x: 0.68, y: 1.38, z: -1.15, r: 0.22, tiltX: -0.12 },
+    ],
+    contrastSteelMat(),
+    darkGunmetalMat(),
+    edgeNeonMat()
+  );
 
-  const bridgeGlass = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.24, 0.3), enemyCanopyMat());
-  bridgeGlass.position.set(0, 1.84, -0.34);
+  // Command tower citadel
+  const bridgeGlass = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.22, 0.32), enemyCanopyMat());
+  bridgeGlass.position.set(0, 1.58, -0.35);
   group.add(bridgeGlass);
 
-  const bridgeGlow = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.09, 0.08), edgeNeonMat());
-  bridgeGlow.position.set(0, 1.66, -0.33);
+  const bridgeGlow = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.09, 0.08), edgeNeonMat());
+  bridgeGlow.position.set(0, 1.4, -0.32);
   registerHit(bridgeGlow);
   group.add(bridgeGlow);
 
-  // Dorsal cooling stacks & turret barbettes
-  for (let i = 0; i < 2; i++) {
-    const zOff = -0.2 + i * 1.15;
-    const turret = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.44, 0.32, 10), darkGunmetalMat());
-    turret.position.set(0, 1.68, zOff);
-    registerHit(turret);
-    group.add(turret);
-  }
+  // Sweeping cathedral-style curved armor wing pauldrons
+  const pauldronWingGeo = createCurvedBladeGeometry(
+    [1.25, -1.75],
+    [
+      [3.15, -1.45, 4.68, -0.35],
+      [4.95, 1.25, 3.82, 1.85],
+      [2.25, 1.65, 1.35, 1.15],
+    ],
+    0.42,
+    0.1,
+    0.34
+  );
+  pauldronWingGeo.rotateX(Math.PI / 2);
 
   for (const side of [-1, 1]) {
-    const wing = new THREE.Mesh(new THREE.BoxGeometry(3.28, 0.5, 2.75), primaryArmorMat());
-    wing.position.set(side * 3.15, 0.05, 0.1);
-    wing.rotation.z = side * -0.1;
+    const wing = new THREE.Mesh(pauldronWingGeo, primaryArmorMat());
+    wing.scale.x = side;
+    wing.position.set(side * 0.25, 0.06, -0.1);
+    wing.rotation.z = side * -0.12;
     registerHit(wing);
     group.add(wing);
 
-    const wingArmorPlate = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.22, 1.9), contrastSteelMat());
-    wingArmorPlate.position.set(side * 3.0, 0.32, 0.0);
-    wingArmorPlate.rotation.z = side * -0.1;
-    registerHit(wingArmorPlate);
-    group.add(wingArmorPlate);
-
-    const wingTrim = new THREE.Mesh(new THREE.BoxGeometry(3.12, 0.08, 0.14), edgeNeonMat());
-    wingTrim.position.set(side * 3.15, 0.26, 1.44);
-    wingTrim.rotation.z = side * -0.1;
-    registerHit(wingTrim);
-    group.add(wingTrim);
-
-    const battery = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.52, 3.05, 12), darkGunmetalMat());
-    battery.rotation.x = Math.PI / 2;
-    battery.position.set(side * 4.45, -0.1, 0.55);
+    // Sculpted flanking broadside battery nacelle
+    const battery = new THREE.Mesh(
+      createLoftedHullGeometry([
+        { z: -1.95, x: side * 4.25, y: -0.05, rx: 0.34, ry: 0.3, bevelPow: 0.78 },
+        { z: -0.2, x: side * 4.48, y: 0.0, rx: 0.62, ry: 0.52, topPinch: 0.28, bevelPow: 0.65 },
+        { z: 1.85, x: side * 4.35, y: -0.08, rx: 0.48, ry: 0.42, bevelPow: 0.72 },
+        { z: 2.55, x: side * 4.22, y: -0.1, rx: 0.3, ry: 0.26, bevelPow: 0.8 },
+      ], 10),
+      darkGunmetalMat()
+    );
     registerHit(battery);
     group.add(battery);
 
-    const emitter = new THREE.Mesh(new THREE.SphereGeometry(0.42, 12, 12), coreGlowMat);
-    emitter.position.set(side * 4.45, -0.1, 2.12);
+    const wingTrim = new THREE.Mesh(new THREE.BoxGeometry(2.65, 0.09, 0.14), edgeNeonMat());
+    wingTrim.position.set(side * 3.1, 0.28, 1.48);
+    wingTrim.rotation.z = side * -0.12;
+    wingTrim.rotation.y = side * -0.24;
+    registerHit(wingTrim);
+    group.add(wingTrim);
+
+    const emitter = new THREE.Mesh(new THREE.SphereGeometry(0.44, 12, 12), coreGlowMat);
+    emitter.position.set(side * 4.22, -0.1, 2.58);
     registerHit(emitter);
     group.add(emitter);
-    addPortGlow(side * 4.45, -0.1, 2.18, 0.78, 0xff4518, 0.72);
+    addPortGlow(side * 4.22, -0.1, 2.66, 0.86, 0xff4518, 0.78);
 
-    // Side dreadnought comms mast
-    const towerMast = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.07, 1.2, 6), darkGunmetalMat());
-    towerMast.position.set(side * 0.52, 2.55, -1.25);
+    const towerMast = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.075, 1.35, 6), darkGunmetalMat());
+    towerMast.position.set(side * 0.54, 2.22, -1.25);
     group.add(towerMast);
 
     // Heavy aft drive thruster bells
-    addEnemyThruster(side * 1.15, 0.1, -2.75, 0.44, 2.2, 0xff4218);
-    addEnemyThruster(side * 2.85, 0.0, -1.55, 0.34, 1.75, 0xff3b18);
+    addEnemyThruster(side * 1.15, 0.1, -3.15, 0.46, 2.25, 0xff4218);
+    addEnemyThruster(side * 2.85, 0.0, -1.75, 0.36, 1.8, 0xff3b18);
   }
 
-  const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.96, 1), coreGlowMat);
-  core.position.set(0, 0.05, 3.12);
+  const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.98, 1), coreGlowMat);
+  core.position.set(0, 0.06, 3.15);
   registerHit(core);
   group.add(core);
-  addPortGlow(0, 0.05, 3.18, 1.55, 0xff4518, 0.55);
+  addPortGlow(0, 0.06, 3.25, 1.68, 0xff4518, 0.6);
 
-  const telegraphHalo = makeTelegraphHalo(3.2, 3.3);
+  const telegraphHalo = makeTelegraphHalo(3.35, 3.55);
   group.scale.setScalar(scaleFactor);
   return { group, hitMeshes, baseMaterials: [], coreMesh: core, telegraphHalo, baseEmissives, baseEmissiveIntensities, baseScale: scaleFactor };
 }
