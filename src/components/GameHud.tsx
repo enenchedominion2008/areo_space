@@ -3,8 +3,6 @@ import {
   Pause,
   Shield,
   Heart,
-  Volume2,
-  VolumeX,
   RotateCw,
   Zap,
   Smartphone,
@@ -16,14 +14,19 @@ import {
 } from 'lucide-react';
 import { CYBER_MODS, JETS, type HudSnapshot, type WeaponPattern } from '../game/types';
 import type { TutorialStepId } from '../game/tutorial';
+import { AudioMixerButton } from './AudioControls';
 
 interface GameHudProps {
   hud: HudSnapshot;
   muted: boolean;
+  musicVolume: number;
+  sfxVolume: number;
   touchMode: boolean;
   tutorialHighlight?: TutorialStepId | null;
   onToggleTouchMode: () => void;
   onToggleMute: () => void;
+  onMusicVolumeChange: (v: number) => void;
+  onSfxVolumeChange: (v: number) => void;
   onPause: () => void;
   onOpenTutorials: () => void;
   onTriggerSpecial: () => void;
@@ -45,10 +48,14 @@ const WEAPON_LABELS: Record<WeaponPattern, string> = {
 export const GameHud: React.FC<GameHudProps> = ({
   hud,
   muted,
+  musicVolume,
+  sfxVolume,
   touchMode,
   tutorialHighlight = null,
   onToggleTouchMode,
   onToggleMute,
+  onMusicVolumeChange,
+  onSfxVolumeChange,
   onPause,
   onOpenTutorials,
   onTriggerSpecial,
@@ -357,18 +364,15 @@ export const GameHud: React.FC<GameHudProps> = ({
                 <Smartphone className="w-3.5 h-3.5" />
               </button>
 
-              <button
-                type="button"
-                onClick={onToggleMute}
-                title={muted ? 'Unmute Audio' : 'Mute Audio'}
-                className="p-1.5 bg-[#040b14]/80 border border-slate-600/60 hover:border-emerald-400/60 text-slate-200 rounded-sm transition-colors"
-              >
-                {muted ? (
-                  <VolumeX className="w-3.5 h-3.5 text-rose-400" />
-                ) : (
-                  <Volume2 className="w-3.5 h-3.5 text-emerald-300" />
-                )}
-              </button>
+              <AudioMixerButton
+                variant="hud"
+                muted={muted}
+                musicVolume={musicVolume}
+                sfxVolume={sfxVolume}
+                onToggleMute={onToggleMute}
+                onMusicVolumeChange={onMusicVolumeChange}
+                onSfxVolumeChange={onSfxVolumeChange}
+              />
 
               <button
                 type="button"

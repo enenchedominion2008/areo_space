@@ -159,6 +159,8 @@ export default function App() {
   const [backendStatus, setBackendStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [musicVolume, setMusicVolume] = useState(0.65);
+  const [sfxVolume, setSfxVolume] = useState(0.85);
   const [graphicsQuality, setGraphicsQuality] = useState<GraphicsQuality>(() => loadGraphicsQuality());
   const [touchMode, setTouchMode] = useState<boolean>(() => detectTouchDevice());
   const [lastRunCredits, setLastRunCredits] = useState<number | null>(null);
@@ -629,6 +631,40 @@ export default function App() {
     setMuted(next);
   }, []);
 
+  const handleMusicVolumeChange = useCallback((v: number) => {
+    setMusicVolume(v);
+    engineRef.current?.audio.setMusicVolume(v);
+  }, []);
+
+  const handleSfxVolumeChange = useCallback((v: number) => {
+    setSfxVolume(v);
+    engineRef.current?.audio.setSfxVolume(v);
+  }, []);
+
+  // Sync persisted audio preferences and unlock Web Audio on first tap or key press anywhere
+  useEffect(() => {
+    const syncId = window.setTimeout(() => {
+      const audio = engineRef.current?.audio;
+      if (!audio) return;
+      setMuted(audio.isMuted());
+      setMusicVolume(audio.getMusicVolume());
+      setSfxVolume(audio.getSfxVolume());
+    }, 0);
+
+    const onFirstGesture = () => {
+      engineRef.current?.audio.unlock();
+    };
+    window.addEventListener('pointerdown', onFirstGesture, { passive: true, capture: true });
+    window.addEventListener('touchstart', onFirstGesture, { passive: true, capture: true });
+    window.addEventListener('keydown', onFirstGesture, { passive: true, capture: true });
+    return () => {
+      window.clearTimeout(syncId);
+      window.removeEventListener('pointerdown', onFirstGesture, true);
+      window.removeEventListener('touchstart', onFirstGesture, true);
+      window.removeEventListener('keydown', onFirstGesture, true);
+    };
+  }, []);
+
   const handleToggleTouchMode = useCallback(() => {
     setTouchMode((prev) => !prev);
   }, []);
@@ -991,10 +1027,14 @@ export default function App() {
         <GameHud
           hud={hud}
           muted={muted}
+          musicVolume={musicVolume}
+          sfxVolume={sfxVolume}
           touchMode={touchMode}
           tutorialHighlight={tutorialMode === 'paused_step' ? currentTutorialStep.id : null}
           onToggleTouchMode={handleToggleTouchMode}
           onToggleMute={handleToggleMute}
+          onMusicVolumeChange={handleMusicVolumeChange}
+          onSfxVolumeChange={handleSfxVolumeChange}
           onPause={handlePause}
           onOpenTutorials={handleOpenTutorials}
           onTriggerSpecial={handleTriggerSpecial}
@@ -1040,6 +1080,12 @@ export default function App() {
         onOpenTutorials={handleOpenTutorials}
         graphicsQuality={graphicsQuality}
         onToggleGraphicsQuality={handleToggleGraphicsQuality}
+        muted={muted}
+        musicVolume={musicVolume}
+        sfxVolume={sfxVolume}
+        onToggleMute={handleToggleMute}
+        onMusicVolumeChange={handleMusicVolumeChange}
+        onSfxVolumeChange={handleSfxVolumeChange}
         suppressPauseModal={tutorialMode !== 'inactive'}
         wsStatus={wsStatus}
         coopRoom={coopRoom}

@@ -405,6 +405,7 @@ export class SpaceShooterEngine {
 
   // Boss Chase Phase & Boss Scene Transition state
   private bossSceneBlend = 0;
+  private lastBossActive = false;
   private camLookX = 0;
   private camLookY = -0.3;
   private camLookZ = -24;
@@ -1671,6 +1672,7 @@ export class SpaceShooterEngine {
     this.clearEntities();
     this.resetBossChaseState(true);
     this.phase = 'title';
+    this.lastBossActive = false;
     this.sectorMode = 'emerald_trench';
     this.environment.setTheme('emerald_trench');
     this.shipX = 0;
@@ -1806,6 +1808,7 @@ export class SpaceShooterEngine {
     this.bossPending = true;
     this.bossSpawned = false;
     this.bossSceneBlend = 0;
+    this.lastBossActive = false;
     this.goldenDroneSpawnedThisWave = false;
     this.goldenDroneTimer = THREE.MathUtils.randFloat(6.0, 10.5);
     this.resetBossChaseState(true);
@@ -2056,12 +2059,18 @@ export class SpaceShooterEngine {
 
     if (this.phase === 'title') {
       this.updateTitleScene(dt, now * 0.001);
+      this.audio.updateMusicState('menu', false);
     } else if (this.phase === 'playing' || (this.phase === 'paused' && this.coopActive)) {
       if (this.hitstopTimer > 0) {
         this.hitstopTimer -= dt;
       } else {
         this.updateGameplay(dt);
       }
+      this.audio.updateMusicState(this.lastBossActive ? 'boss' : 'game', this.phase === 'paused');
+    } else if (this.phase === 'paused') {
+      this.audio.updateMusicState(this.lastBossActive ? 'boss' : 'game', true);
+    } else {
+      this.audio.updateMusicState('menu', false);
     }
 
     const particleSlowFactor =
@@ -2159,6 +2168,7 @@ export class SpaceShooterEngine {
     const enemyDt = dt * timeSlow * bossSlowFactor;
 
     const bossActive = this.enemies.some((e) => e.kind === 'dreadnought');
+    this.lastBossActive = bossActive;
     this.bossSceneBlend = THREE.MathUtils.damp(this.bossSceneBlend, bossActive ? 1 : 0, 1.85, dt);
     if (this.bossSceneBlend < 0.002 && !bossActive) this.bossSceneBlend = 0;
     this.rimLight.color.copy(_rimNormalColor).lerp(_rimBossColor, this.bossSceneBlend);

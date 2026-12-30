@@ -65,6 +65,7 @@ import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useDeviceInfo } from '../hooks/useDeviceInfo';
 import { JetPreviewCanvas } from './JetPreviewCanvas';
 import { PauseScreen } from './PauseScreen';
+import { AudioMixerButton } from './AudioControls';
 
 const PilotRankBadge: React.FC<{ rank: PilotRankSpec; full?: boolean }> = ({ rank, full = false }) => (
   <span
@@ -107,6 +108,12 @@ interface GameModalsProps {
   onOpenTutorials: () => void;
   graphicsQuality: GraphicsQuality;
   onToggleGraphicsQuality: () => void;
+  muted: boolean;
+  musicVolume: number;
+  sfxVolume: number;
+  onToggleMute: () => void;
+  onMusicVolumeChange: (v: number) => void;
+  onSfxVolumeChange: (v: number) => void;
   suppressPauseModal?: boolean;
   wsStatus: WsConnStatus;
   coopRoom: RoomStatePayload | null;
@@ -152,6 +159,12 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onOpenTutorials,
   graphicsQuality,
   onToggleGraphicsQuality,
+  muted,
+  musicVolume,
+  sfxVolume,
+  onToggleMute,
+  onMusicVolumeChange,
+  onSfxVolumeChange,
   suppressPauseModal = false,
   wsStatus,
   coopRoom,
@@ -1416,6 +1429,15 @@ export const GameModals: React.FC<GameModalsProps> = ({
               />
               <span>GFX: {formatGraphicsQualityLabel(graphicsQuality)}</span>
             </button>
+            <AudioMixerButton
+              variant="title"
+              muted={muted}
+              musicVolume={musicVolume}
+              sfxVolume={sfxVolume}
+              onToggleMute={onToggleMute}
+              onMusicVolumeChange={onMusicVolumeChange}
+              onSfxVolumeChange={onSfxVolumeChange}
+            />
             <label className="px-2.5 py-1.5 bg-[#040b14]/90 border border-amber-400/50 text-amber-200 text-xs font-semibold uppercase tracking-wider rounded-sm flex items-center gap-1.5">
               <span className="text-[10px] text-amber-300/90">Test:</span>
               <select
@@ -1531,6 +1553,12 @@ export const GameModals: React.FC<GameModalsProps> = ({
         hud={hud}
         busy={busy}
         graphicsQuality={graphicsQuality}
+        muted={muted}
+        musicVolume={musicVolume}
+        sfxVolume={sfxVolume}
+        onToggleMute={onToggleMute}
+        onMusicVolumeChange={onMusicVolumeChange}
+        onSfxVolumeChange={onSfxVolumeChange}
         onResumeGame={onResumeGame}
         onSaveToSlot={onSaveToSlot}
         onOpenSaveSlots={() => setActiveTab('slots')}

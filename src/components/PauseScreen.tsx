@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { formatGraphicsQualityLabel, type GraphicsQuality } from '../game/graphics';
 import { ARENA_THEMES, JETS, LEVELS, type HudSnapshot, type WeaponPattern } from '../game/types';
+import { AudioMixerButton } from './AudioControls';
 
 const WEAPON_LABELS: Record<WeaponPattern, string> = {
   twin: 'TWIN LASER',
@@ -29,6 +30,12 @@ export interface PauseScreenProps {
   hud: HudSnapshot;
   busy: boolean;
   graphicsQuality: GraphicsQuality;
+  muted: boolean;
+  musicVolume: number;
+  sfxVolume: number;
+  onToggleMute: () => void;
+  onMusicVolumeChange: (v: number) => void;
+  onSfxVolumeChange: (v: number) => void;
   onResumeGame: () => void;
   onSaveToSlot: (slotId: string) => void;
   onOpenSaveSlots: () => void;
@@ -47,6 +54,12 @@ export const PauseScreen: React.FC<PauseScreenProps> = ({
   hud,
   busy,
   graphicsQuality,
+  muted,
+  musicVolume,
+  sfxVolume,
+  onToggleMute,
+  onMusicVolumeChange,
+  onSfxVolumeChange,
   onResumeGame,
   onSaveToSlot,
   onOpenSaveSlots,
@@ -259,9 +272,20 @@ export const PauseScreen: React.FC<PauseScreenProps> = ({
                   {isCoopMatch ? `2P Live · ${hud.coop?.roomCode}` : 'Paused'}
                 </span>
               </div>
-              <span className="pause-esc-hint hidden md:inline-flex items-center px-1.5 py-0.5 border border-slate-600/80 bg-slate-900/70 text-[9px] font-bold tracking-[0.14em] text-slate-300 rounded-[2px]">
-                ESC
-              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <AudioMixerButton
+                  variant="pause"
+                  muted={muted}
+                  musicVolume={musicVolume}
+                  sfxVolume={sfxVolume}
+                  onToggleMute={onToggleMute}
+                  onMusicVolumeChange={onMusicVolumeChange}
+                  onSfxVolumeChange={onSfxVolumeChange}
+                />
+                <span className="pause-esc-hint hidden md:inline-flex items-center px-1.5 py-0.5 border border-slate-600/80 bg-slate-900/70 text-[9px] font-bold tracking-[0.14em] text-slate-300 rounded-[2px]">
+                  ESC
+                </span>
+              </div>
             </div>
 
             <h2 className="pause-title mt-1 md:mt-1.5 text-xl md:text-[30px] font-extrabold tracking-[0.06em] text-white uppercase leading-none">
