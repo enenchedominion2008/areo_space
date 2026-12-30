@@ -110,6 +110,7 @@ export class CyberTrenchEnvironment {
   private tunnelOpacity = 0;
   private bossBlend = 0;
   private chaseDim = 0;
+  private emeraldFillBlend = 0;
   private targetThemeId: ArenaThemeId = 'emerald_trench';
   private quality: ResolvedGraphicsQuality = 'medium';
 
@@ -1759,6 +1760,14 @@ export class CyberTrenchEnvironment {
     this.chaseDim = THREE.MathUtils.damp(this.chaseDim, chaseCamActive ? 1 : 0, 2.8, dt);
     if (this.chaseDim < 0.002 && !chaseCamActive) this.chaseDim = 0;
 
+    this.emeraldFillBlend = THREE.MathUtils.damp(
+      this.emeraldFillBlend,
+      theme.id === 'emerald_trench' ? 1 : 0,
+      2.2,
+      dt
+    );
+    if (this.emeraldFillBlend < 0.002 && theme.id !== 'emerald_trench') this.emeraldFillBlend = 0;
+
     // Smoothly interpolate all palette colors, fog & lighting between arenas and boss encounters
     _c1.setHex(theme.bgHex).lerp(_bossBgTint, this.bossBlend * 0.52);
     if (this.scene.background instanceof THREE.Color) {
@@ -1766,7 +1775,9 @@ export class CyberTrenchEnvironment {
     }
     if (this.scene.fog instanceof THREE.FogExp2) {
       this.scene.fog.color.lerp(_c1, colorLerp);
-      const targetFog = Math.max(0.0085, theme.fogDensity * 1.18) * (1 + this.bossBlend * 0.25);
+      const baseFog = Math.max(0.0085, theme.fogDensity * 1.18);
+      const targetFog =
+        baseFog * (1 - this.emeraldFillBlend * 0.22) * (1 + this.bossBlend * 0.25);
       this.scene.fog.density = THREE.MathUtils.damp(this.scene.fog.density, targetFog, 2.2, dt);
     }
 
@@ -1797,11 +1808,27 @@ export class CyberTrenchEnvironment {
     this.waveCrestWireMat.color.lerp(_c2, colorLerp);
 
     _c1.set(0x475569).lerp(new THREE.Color(theme.cliffColorHex), 0.25);
+    if (this.emeraldFillBlend > 0) {
+      _c1.lerp(_c3.set(0x3a846c), this.emeraldFillBlend * 0.48);
+    }
     this.railMat.color.lerp(_c1, colorLerp);
     this.tunnelArchMat.color.lerp(_c1, colorLerp);
 
     _c1.set(0x8894a4).lerp(new THREE.Color(theme.cliffColorHex), 0.28);
+    if (this.emeraldFillBlend > 0) {
+      _c1.lerp(_c3.set(0xa4c9bc), this.emeraldFillBlend * 0.36);
+    }
     this.structureSolidMat.color.lerp(_c1, colorLerp);
+    _c1.set(0x3b4452);
+    if (this.emeraldFillBlend > 0) {
+      _c1.lerp(_c3.set(0x568274), this.emeraldFillBlend * 0.52);
+    }
+    this.structurePipeMat.color.lerp(_c1, colorLerp);
+    _c1.set(0x202731);
+    if (this.emeraldFillBlend > 0) {
+      _c1.lerp(_c3.set(0x346153), this.emeraldFillBlend * 0.58);
+    }
+    this.structureTrimMat.color.lerp(_c1, colorLerp);
     _c1.setHex(theme.cliffColorHex);
     this.cityBuildingMat.color.lerp(_c1, colorLerp);
     this.waveSurfaceMat.color.lerp(_c1, colorLerp);
@@ -1844,11 +1871,14 @@ export class CyberTrenchEnvironment {
     }
     this.floorBaseMat.opacity = this.floorAlpha;
     this.floorBaseMat.depthWrite = this.floorAlpha > 0.95;
-    this.floorBaseMat.emissiveIntensity = 0.38 * this.floorAlpha * (1 - this.chaseDim * 0.35);
-    this.floorGridMat.opacity = 0.16 * this.floorAlpha * (1 - this.chaseDim * 0.4);
+    this.floorBaseMat.emissiveIntensity =
+      (0.38 + this.emeraldFillBlend * 0.26) * this.floorAlpha * (1 - this.chaseDim * 0.35);
+    this.floorGridMat.opacity =
+      (0.16 + this.emeraldFillBlend * 0.16) * this.floorAlpha * (1 - this.chaseDim * 0.4);
     this.railMat.opacity = this.floorAlpha;
     this.railMat.depthWrite = this.floorAlpha > 0.95;
-    this.floorConduitMat.opacity = 0.42 * this.floorAlpha * (1 - this.chaseDim * 0.3);
+    this.floorConduitMat.opacity =
+      (0.42 + this.emeraldFillBlend * 0.44) * this.floorAlpha * (1 - this.chaseDim * 0.3);
 
     // Apply Mode 1: Detailed Industrial Metal Trench Walls
     this.structureGroup.visible = this.structureAlpha > 0.008;
@@ -1856,12 +1886,13 @@ export class CyberTrenchEnvironment {
       this.structureGroup.position.y = (1 - this.structureAlpha) * -18;
       this.structureSolidMat.opacity = this.structureAlpha;
       this.structureSolidMat.depthWrite = this.structureAlpha > 0.95;
+      this.structureSolidMat.emissiveIntensity = 0.62 + this.emeraldFillBlend * 0.32;
       this.structurePipeMat.opacity = this.structureAlpha;
       this.structurePipeMat.depthWrite = this.structureAlpha > 0.95;
       this.structureTrimMat.opacity = this.structureAlpha;
       this.structureTrimMat.depthWrite = this.structureAlpha > 0.95;
-      this.structureWireMat.opacity = 0.12 * this.structureAlpha;
-      this.structureNeonMat.opacity = 0.56 * this.structureAlpha;
+      this.structureWireMat.opacity = (0.12 + this.emeraldFillBlend * 0.14) * this.structureAlpha;
+      this.structureNeonMat.opacity = (0.56 + this.emeraldFillBlend * 0.32) * this.structureAlpha;
     }
 
     // Apply Mode 2: Megacity Skyscrapers (subtle structural rim, crisp illuminated glass windows)

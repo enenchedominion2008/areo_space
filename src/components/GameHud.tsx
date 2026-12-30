@@ -306,7 +306,14 @@ export const GameHud: React.FC<GameHudProps> = ({
           )}
 
           {hud.bannerText && (
-            <div className="bg-[#040b14]/88 border border-emerald-400/50 px-3 py-1 text-[10px] sm:text-xs font-bold tracking-[0.16em] text-emerald-200 uppercase text-center">
+            <div
+              key={hud.bannerSeq ?? hud.bannerText}
+              className={`hud-banner-pop px-2.5 py-0.5 text-[9px] sm:text-[10.5px] font-bold tracking-[0.14em] uppercase text-center border rounded-[2px] ${
+                hud.bannerPriority === 'boss'
+                  ? 'bg-[#1c070d]/90 border-rose-400/75 text-rose-200 shadow-[0_0_16px_rgba(244,63,94,0.35)]'
+                  : 'bg-[#040b14]/84 border-emerald-400/45 text-emerald-200'
+              }`}
+            >
               {hud.bannerText}
             </div>
           )}
@@ -461,6 +468,21 @@ export const GameHud: React.FC<GameHudProps> = ({
                   style={{ width: `${Math.max(0, Math.min(100, (hud.wingmanTimeLeft / 14) * 100))}%` }}
                 />
               </div>
+            </div>
+          )}
+
+          {hud.pickupText && (
+            <div
+              key={hud.pickupSeq ?? hud.pickupText}
+              className={`hud-pickup-pop text-[9px] sm:text-[10px] font-bold tracking-[0.1em] uppercase px-1.5 py-0.5 bg-[#040b14]/75 border-l-2 ${
+                hud.pickupText.startsWith('SHIELD')
+                  ? 'text-sky-200 border-sky-400'
+                  : hud.pickupText.startsWith('HULL')
+                  ? 'text-emerald-200 border-emerald-400'
+                  : 'text-amber-200 border-amber-400'
+              }`}
+            >
+              +{hud.pickupText}
             </div>
           )}
 

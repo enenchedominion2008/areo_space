@@ -586,13 +586,13 @@ export const ARENA_THEMES: Record<ArenaThemeId, ArenaTheme> = {
   emerald_trench: {
     id: 'emerald_trench',
     name: 'EMERALD CYBER-TRENCH',
-    bgHex: 0x02060d,
-    fogDensity: 0.0074,
+    bgHex: 0x040f12,
+    fogDensity: 0.0062,
     gridColor: '#00ff88',
-    floorBgColor: '#020b08',
+    floorBgColor: '#072219',
     wireHex: 0x00ff88,
-    cliffColorHex: 0x05281c,
-    cliffEmissiveHex: 0x00331e,
+    cliffColorHex: 0x0f4d37,
+    cliffEmissiveHex: 0x0b583d,
     hasTunnel: false,
     openSpace: false,
     structureMode: 'structure',
@@ -947,6 +947,10 @@ export interface HudSnapshot {
   dangerAlert: boolean;
   hitFlash: number;
   bannerText: string | null;
+  bannerPriority?: 'normal' | 'boss';
+  bannerSeq?: number;
+  pickupText: string | null;
+  pickupSeq?: number;
   bossName: string | null;
   bossHpRatio: number;
   bossChaseActive: boolean;

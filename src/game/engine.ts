@@ -77,6 +77,10 @@ const _boltColor = new THREE.Color();
 const _whiteColor = new THREE.Color(0xffffff);
 const _rimNormalColor = new THREE.Color(0x88c8ff);
 const _rimBossColor = new THREE.Color(0xff6a45);
+const _hemiNormalSky = new THREE.Color(0x88b4e8);
+const _hemiEmeraldSky = new THREE.Color(0x84dbc4);
+const _hemiNormalGround = new THREE.Color(0x16202e);
+const _hemiEmeraldGround = new THREE.Color(0x1d5844);
 
 const AFTERBURNER_DURATION = 5.0;
 const AFTERBURNER_COOLDOWN = 14.0;
@@ -402,6 +406,12 @@ export class SpaceShooterEngine {
   private cameraShakeTime = 0;
   private bannerText: string | null = null;
   private bannerTimer = 0;
+  private bannerPriority: 'normal' | 'boss' = 'normal';
+  private bannerSeq = 0;
+  private pickupText: string | null = null;
+  private pickupTimer = 0;
+  private pickupSeq = 0;
+  private emeraldLightBlend = 0;
 
   // Boss Chase Phase & Boss Scene Transition state
   private bossSceneBlend = 0;
@@ -1315,7 +1325,6 @@ export class SpaceShooterEngine {
 
     this.phase = 'playing';
     this.setupLevel(THREE.MathUtils.clamp(opts.startLevel, 1, 30));
-    this.showBanner(`2P CO-OP ARENA · WITH ${opts.partner.pilotName}`, 2.6);
     this.emitHud();
   }
 
@@ -1370,7 +1379,7 @@ export class SpaceShooterEngine {
 
     if (msg.type === 'coop:revive_partner') {
       if (msg.targetSlot === this.coopLocalSlot && this.coopLocalDowned) {
-        this.reviveLocalCoopPilot('PARTNER PULSE REBOOT!');
+        this.reviveLocalCoopPilot();
       }
       return;
     }
@@ -1385,7 +1394,6 @@ export class SpaceShooterEngine {
       this.coopPartnerState = null;
       this.coopActive = false;
       this.coopIsHost = false;
-      this.showBanner(`${msg.reason} · CONTINUING SOLO`, 3.0);
       this.emitHud();
       return;
     }
@@ -1531,14 +1539,13 @@ export class SpaceShooterEngine {
     this.playerRig.group.visible = true;
   }
 
-  private reviveLocalCoopPilot(banner = 'SYSTEMS REBOOTED · BACK IN FORMATION'): void {
+  private reviveLocalCoopPilot(): void {
     this.coopLocalDowned = false;
     this.coopLocalRespawnTimer = 0;
     this.health = Math.max(25, Math.round(this.maxHealth * 0.65));
     this.shield = this.maxShield;
     this.invulnTimer = 2.6;
     this.playerRig.group.visible = true;
-    this.showBanner(banner, 2.0);
     this.spawnExplosion(this.shipX, this.shipY, this.shipZ, 18, 0x38bdf8, 12);
   }
 
@@ -1599,7 +1606,6 @@ export class SpaceShooterEngine {
     this.phase = 'playing';
 
     this.setupLevel(this.wave);
-    this.showBanner(`CHECKPOINT RESTORED · LEVEL ${this.wave}/30`, 2.4);
     this.emitHud();
   }
 
@@ -1679,7 +1685,15 @@ export class SpaceShooterEngine {
     this.shipY = -1.2;
     this.shipZ = 0;
     this.bannerText = null;
+    this.bannerTimer = 0;
+    this.bannerPriority = 'normal';
+    this.pickupText = null;
+    this.pickupTimer = 0;
     this.emitHud();
+  }
+
+  public togglePerfOverlay(): boolean {
+    return this.perfOverlay.toggle();
   }
 
   public reviveCurrentLevel(): void {
@@ -1736,7 +1750,6 @@ export class SpaceShooterEngine {
     this.shipZ = 0;
     this.phase = 'playing';
     this.lastTime = performance.now();
-    this.showBanner(`SYSTEM REBOOT · LEVEL ${this.wave}/30 CONTINUED`, 2.6);
     this.emitHud();
   }
 
@@ -1835,7 +1848,7 @@ export class SpaceShooterEngine {
     this.spawnCooldown = 0.65;
 
     const arenaName = ARENA_THEMES[cfg.arena].name;
-    this.showBanner(`LEVEL ${cfg.level}/30 · ${arenaName}`, 2.6);
+    this.showBanner(`LEVEL ${cfg.level}/30 · ${arenaName}`, 1.5);
   }
 
   private spawnFormationSquad(count: 3 | 5): void {
@@ -1860,7 +1873,6 @@ export class SpaceShooterEngine {
       });
     }
     this.audio.playEnemyWarning();
-    this.showBanner(`INTERCEPTOR V-SQUADRON (${count}x) INBOUND`, 1.7);
   }
 
   private spawnEnemy(
@@ -1999,7 +2011,6 @@ export class SpaceShooterEngine {
       if (this.feverTimer <= 0 || prevMult < FEVER_TRIGGER_MULTIPLIER) {
         this.feverTimer = FEVER_DURATION;
         this.audio.playFeverStart();
-        this.showBanner('OVERCHARGE FEVER · HYPER FIRE & +25% DMG!', 2.2);
         this.spawnExplosion(this.shipX, this.shipY, this.shipZ, 18, 0xfacc15, 14);
       } else {
         this.feverTimer = Math.min(FEVER_DURATION, this.feverTimer + 0.15);
@@ -2007,9 +2018,33 @@ export class SpaceShooterEngine {
     }
   }
 
-  private showBanner(text: string, duration = 2.2): void {
+  private showBanner(text: string, duration = 1.5, priority: 'normal' | 'boss' = 'normal'): void {
+    if (this.bannerTimer > 0 && this.bannerPriority === 'boss' && priority !== 'boss') {
+      return;
+    }
+    const clamped = Math.min(1.6, Math.max(1.0, duration));
     this.bannerText = text;
-    this.bannerTimer = duration;
+    this.bannerTimer = clamped;
+    this.bannerPriority = priority;
+    this.bannerSeq++;
+  }
+
+  private showPickup(text: string, duration = 1.45): void {
+    this.pickupText = text;
+    this.pickupTimer = duration;
+    this.pickupSeq++;
+  }
+
+  private updateEmeraldFillLight(dt: number, active: boolean): void {
+    this.emeraldLightBlend = THREE.MathUtils.damp(this.emeraldLightBlend, active ? 1 : 0, 2.2, dt);
+    if (this.emeraldLightBlend < 0.002 && !active) {
+      this.emeraldLightBlend = 0;
+    }
+    this.lightRig.fillHemi.color.copy(_hemiNormalSky).lerp(_hemiEmeraldSky, this.emeraldLightBlend * 0.65);
+    this.lightRig.fillHemi.groundColor
+      .copy(_hemiNormalGround)
+      .lerp(_hemiEmeraldGround, this.emeraldLightBlend);
+    this.lightRig.fillHemi.intensity = 0.56 + this.emeraldLightBlend * 0.34;
   }
 
   // =========================================================================
@@ -2113,6 +2148,7 @@ export class SpaceShooterEngine {
   private updateTitleScene(dt: number, elapsed: number): void {
     this.environment.update(dt, 32, 'emerald_trench');
     this.livingEnv.update(dt, 32, 'emerald_trench', this.camera);
+    this.updateEmeraldFillLight(dt, true);
 
     this.shipX = Math.sin(elapsed * 0.7) * 3.2;
     this.shipY = -1.0 + Math.sin(elapsed * 1.3) * 0.55;
@@ -2184,11 +2220,21 @@ export class SpaceShooterEngine {
       bossSlowFactor;
     this.environment.update(dt, scrollSpeed, this.sectorMode, bossActive, this.bossChaseBlend > 0.12);
     this.livingEnv.update(dt, scrollSpeed, this.sectorMode, this.camera);
+    this.updateEmeraldFillLight(dt, this.sectorMode === 'emerald_trench');
 
     // Timers
     if (this.bannerTimer > 0) {
       this.bannerTimer -= dt;
-      if (this.bannerTimer <= 0) this.bannerText = null;
+      if (this.bannerTimer <= 0) {
+        this.bannerText = null;
+        this.bannerPriority = 'normal';
+      }
+    }
+    if (this.pickupTimer > 0) {
+      this.pickupTimer -= dt;
+      if (this.pickupTimer <= 0) {
+        this.pickupText = null;
+      }
     }
     if (this.comboTimer > 0) {
       this.comboTimer -= dt;
@@ -2637,7 +2683,7 @@ export class SpaceShooterEngine {
           this.goldenDroneSpawnedThisWave = true;
           this.spawnEnemy('golden_drone');
           this.audio.playGoldenDroneAlert();
-          this.showBanner('RARE GOLDEN DRONE DETECTED · INTERCEPT!', 2.2);
+          this.showBanner('RARE GOLDEN DRONE DETECTED', 1.5);
         }
       }
 
@@ -2659,13 +2705,13 @@ export class SpaceShooterEngine {
         this.bossPending = false;
         this.bossSpawned = true;
         this.spawnEnemy('dreadnought');
-        this.showBanner(`BOSS ALERT · ${levelCfg.bossTitle}`, 3.0);
+        this.showBanner(`BOSS ALERT · ${levelCfg.bossTitle}`, 1.6, 'boss');
       } else if (this.bossSpawned && this.enemies.length === 0 && this.bossSlowMoTimer <= 0) {
         // Level Cleared!
         this.audio.playWaveClear();
         this.shield = Math.min(this.maxShield, this.shield + 35);
         if (this.coopActive && this.coopLocalDowned) {
-          this.reviveLocalCoopPilot('LEVEL CLEARED · SYSTEMS REBOOTED!');
+          this.reviveLocalCoopPilot();
         }
         if (this.coopActive && this.coopPartnerState?.downed) {
           this.callbacks.onCoopSend?.({ type: 'coop:revive_partner', targetSlot: this.coopPartnerState.slot });
@@ -2795,7 +2841,6 @@ export class SpaceShooterEngine {
     this.afterburnerActiveTimer = AFTERBURNER_DURATION;
     this.invulnTimer = Math.max(this.invulnTimer, 0.45);
     this.audio.playAfterburner();
-    this.showBanner('AFTERBURNER ENGAGED · RAM SPEED 5s', 1.8);
     this.spawnExplosion(this.shipX, this.shipY, this.shipZ + 1.4, 20, this.getTrailHex(), 16);
     this.spawnExplosion(this.shipX, this.shipY, this.shipZ + 1.4, 12, 0xfbbf24, 13);
     this.cameraShake = Math.max(this.cameraShake, 0.28);
@@ -2804,7 +2849,6 @@ export class SpaceShooterEngine {
   private activateMissileBarrage(): void {
     this.missileCooldown = MISSILE_COOLDOWN * this.getAbilityCooldownMult();
     this.audio.playMissileBarrage();
-    this.showBanner('HOMING MISSILE BARRAGE', 1.5);
 
     const missileCount = 8;
     const targets = this.enemies;
@@ -2842,7 +2886,6 @@ export class SpaceShooterEngine {
     this.shieldPulseRingTimer = 0.6;
 
     this.audio.playShieldPulse();
-    this.showBanner('SHIELD PULSE · +30 SHIELD', 1.6);
 
     // Clear nearby enemy bolts
     for (const b of this.enemyBolts) {
@@ -2899,7 +2942,6 @@ export class SpaceShooterEngine {
     this.specialCooldown = jet.specialCooldown;
     this.specialActiveTimer = specialDur;
     this.audio.playSpecialAbility(this.jetId);
-    this.showBanner(`${jet.specialName} ACTIVATED`, 1.8);
     this.spawnExplosion(this.shipX, this.shipY, this.shipZ + 0.5, 14, this.getAccentHex(), 12);
 
     if (this.jetId === 'vanguard') {
@@ -3395,10 +3437,8 @@ export class SpaceShooterEngine {
         }
         if (hpRatio <= 0.3 && e.bossPhaseNotified < 3) {
           e.bossPhaseNotified = 3;
-          this.showBanner('BOSS FINAL PHASE · OVERDRIVE', 2.0);
         } else if (hpRatio <= 0.6 && e.bossPhaseNotified < 2) {
           e.bossPhaseNotified = 2;
-          this.showBanner('BOSS PHASE 2 · HEAVY ORDNANCE', 2.0);
         }
       }
 
@@ -3530,7 +3570,6 @@ export class SpaceShooterEngine {
     this.invulnTimer = Math.max(this.invulnTimer, BOSS_CHASE_ENTER_DURATION + 0.5);
     this.cameraShake = Math.max(this.cameraShake, 0.35);
     this.audio.playEnemyWarning();
-    this.showBanner('BOSS PURSUIT · EVADE BARRAGE!', 2.5);
   }
 
   private updateBossChasePhase(dt: number): void {
@@ -3547,7 +3586,6 @@ export class SpaceShooterEngine {
         this.chaseBarrageTimer = 0.55;
         this.chaseTelegraphTimer = 0;
         this.chaseSubWaveRemaining = 0;
-        this.showBanner('WEAPONS LOCKED · DODGE THE BARRAGE!', 2.0);
       }
     } else if (this.bossChasePhase === 'active') {
       this.bossChaseTimer -= dt;
@@ -3567,7 +3605,6 @@ export class SpaceShooterEngine {
         this.invulnTimer = Math.max(this.invulnTimer, 1.35);
         this.bossChasePhase = 'exiting';
         this.bossChaseTimer = BOSS_CHASE_EXIT_DURATION;
-        this.showBanner('BARRAGE SURVIVED · RESUMING ASSAULT!', 2.2);
       }
     } else if (this.bossChasePhase === 'exiting') {
       this.bossChaseTimer -= dt;
@@ -4428,7 +4465,7 @@ export class SpaceShooterEngine {
     );
     if (isGoldenDrone) {
       this.audio.playGoldenDroneDrop();
-      this.showBanner('GOLDEN DRONE DESTROYED · WINGMAN + UPGRADE!', 2.1);
+      this.showBanner('GOLDEN DRONE DESTROYED · WINGMAN + UPGRADE', 1.5);
     } else {
       this.audio.playExplosion(isBoss ? 'boss' : isHeavy ? 'medium' : 'small');
     }
@@ -4598,7 +4635,6 @@ export class SpaceShooterEngine {
       this.multiplier = Math.max(1, this.multiplier - 2);
       if (this.feverTimer > 0) {
         this.feverTimer = 0;
-        this.showBanner('OVERCHARGE INTERRUPTED', 1.4);
       }
     } else {
       this.multiplier = Math.max(1, this.multiplier - 1);
@@ -4647,7 +4683,6 @@ export class SpaceShooterEngine {
         this.coopLocalRespawnTimer = 8.0;
         this.audio.playExplosion('boss');
         this.spawnExplosion(this.shipX, this.shipY, this.shipZ, 32, 0xd946ef, 16);
-        this.showBanner('HULL BREACHED · REBOOTING 8s (PARTNER IN ARENA)', 2.8);
         return;
       }
 
@@ -4721,18 +4756,18 @@ export class SpaceShooterEngine {
       this.wingmanLeftBlockCd = 0;
       this.wingmanRightBlockCd = 0;
       this.ensureWingmanMeshes();
-      this.showBanner(`WINGMAN ESCORTS DEPLOYED (${Math.round(this.wingmanTimer)}s)`, 2.0);
+      this.showBanner(`WINGMEN DEPLOYED (${Math.round(this.wingmanTimer)}s)`, 1.5);
       return;
     }
 
     if (kind === 'shield') {
       this.shield = Math.min(this.maxShield, this.shield + 45);
-      this.showBanner('SHIELD FRAGMENT +45', 1.5);
+      this.showPickup('SHIELD +45');
       return;
     }
     if (kind === 'hull') {
       this.health = Math.min(this.maxHealth, this.health + 35);
-      this.showBanner('HULL FRAGMENT +35', 1.5);
+      this.showPickup('HULL +35');
       return;
     }
 
@@ -4746,7 +4781,7 @@ export class SpaceShooterEngine {
       plasma: 'PLASMA ORB',
       seeker: 'HOMING SEEKER',
     };
-    this.showBanner(`FRAGMENT: ${labelMap[kind]} · LV ${this.laserLevel}`, 1.9);
+    this.showPickup(`${labelMap[kind]} · LV ${this.laserLevel}`);
   }
 
   private spawnTrailParticle(
@@ -4848,11 +4883,11 @@ export class SpaceShooterEngine {
       this.sectorMode = world.sectorMode;
       this.environment.setTheme(world.sectorMode);
       const arenaName = ARENA_THEMES[world.sectorMode].name;
-      this.showBanner(`LEVEL ${this.wave}/30 · ${arenaName}`, 2.6);
+      this.showBanner(`LEVEL ${this.wave}/30 · ${arenaName}`, 1.5);
       this.audio.playWaveClear();
       this.shield = Math.min(this.maxShield, this.shield + 35);
       if (this.coopLocalDowned) {
-        this.reviveLocalCoopPilot('LEVEL CLEARED · SYSTEMS REBOOTED!');
+        this.reviveLocalCoopPilot();
       }
     }
 
@@ -5220,6 +5255,10 @@ export class SpaceShooterEngine {
           ? Math.min(1, (this.playerHitFlash / Math.max(0.01, this.playerHitFlashMax)) * (this.lastHitHull ? 1.0 : 0.42))
           : 0,
       bannerText: this.bannerText,
+      bannerPriority: this.bannerPriority,
+      bannerSeq: this.bannerSeq,
+      pickupText: this.pickupText,
+      pickupSeq: this.pickupSeq,
       bossName,
       bossHpRatio,
       bossChaseActive: this.bossChasePhase === 'entering' || this.bossChasePhase === 'active',

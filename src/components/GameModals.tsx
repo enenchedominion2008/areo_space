@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Play,
   Save,
@@ -28,10 +28,11 @@ import {
   Radio,
   ChevronLeft,
   ChevronRight,
-  Smartphone,
-  Tablet,
-  Monitor,
   SlidersHorizontal,
+  Settings,
+  Volume2,
+  VolumeX,
+  Music,
 } from 'lucide-react';
 import { formatGraphicsQualityLabel, type GraphicsQuality } from '../game/graphics';
 import {
@@ -62,10 +63,8 @@ import type {
   RoomStatePayload,
 } from '../game/multiplayerTypes';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import { useDeviceInfo } from '../hooks/useDeviceInfo';
 import { JetPreviewCanvas } from './JetPreviewCanvas';
 import { PauseScreen } from './PauseScreen';
-import { AudioMixerButton } from './AudioControls';
 
 const PilotRankBadge: React.FC<{ rank: PilotRankSpec; full?: boolean }> = ({ rank, full = false }) => (
   <span
@@ -139,7 +138,6 @@ export const GameModals: React.FC<GameModalsProps> = ({
   phase,
   hud,
   backendState,
-  backendStatus,
   busy,
   lastRunCredits,
   activeTab,
@@ -192,9 +190,21 @@ export const GameModals: React.FC<GameModalsProps> = ({
   const [inViewDrawer, setInViewDrawer] = useState<'none' | 'colors' | 'thrusters'>('none');
   const [hangarBottomTab, setHangarBottomTab] = useState<'upgrades' | 'mods'>('upgrades');
   const [showInstallGuide, setShowInstallGuide] = useState(false);
+  const [showTitleSettings, setShowTitleSettings] = useState(false);
   const [copiedAppUrl, setCopiedAppUrl] = useState(false);
   const { isInstallable, isInstalled, isIOS, isAndroid, install } = usePWAInstall();
-  const deviceInfo = useDeviceInfo();
+
+  useEffect(() => {
+    if (!showTitleSettings) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        setShowTitleSettings(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showTitleSettings]);
 
   const profile = backendState?.profile;
   const selectedJetId: JetId = profile?.selected_jet || hud.jetId || 'vanguard';
@@ -1245,12 +1255,15 @@ export const GameModals: React.FC<GameModalsProps> = ({
 
   // Title Screen
   if (phase === 'title') {
+    const musicPct = Math.round(musicVolume * 100);
+    const sfxPct = Math.round(sfxVolume * 100);
+
     return (
-      <div className="title-screen fixed inset-0 z-20 flex flex-col justify-between overflow-y-auto p-5 sm:p-10 pointer-events-none font-mono">
+      <div className="title-screen fixed inset-0 z-20 flex flex-col justify-between overflow-y-auto h-[100dvh] p-4 sm:p-8 lg:p-10 pointer-events-none font-mono">
         <div className="title-screen__header flex flex-wrap items-center justify-between gap-2">
-          <div className="bg-[#040b14]/84 border border-emerald-400/40 px-3 py-1.5 rounded-sm text-[11px] sm:text-xs flex flex-wrap items-center gap-1.5">
+          <div className="bg-[#040b14]/84 border border-emerald-400/40 px-2.5 sm:px-3 py-1.5 rounded-sm text-[10px] sm:text-xs flex flex-wrap items-center gap-1.5">
             <PilotRankBadge rank={getPilotRank(profile)} />
-            <span className="text-slate-400">PILOT</span>
+            <span className="text-slate-400 hidden sm:inline">PILOT</span>
             <span className="text-white font-bold">{profile?.pilot_name || 'VANGUARD-01'}</span>
             <span className="text-emerald-500">·</span>
             <span className="font-bold" style={{ color: activeJet.primaryColor }}>
@@ -1262,43 +1275,24 @@ export const GameModals: React.FC<GameModalsProps> = ({
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 pointer-events-auto">
-            {!isInstalled && (
+          {!isInstalled && (
+            <div className="flex items-center gap-2 pointer-events-auto">
               <button
                 type="button"
                 onClick={handleInstallClick}
-                className="px-3 py-1.5 bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400 text-sky-100 text-[11px] font-bold uppercase tracking-wider rounded-sm flex items-center gap-1.5 shadow-[0_0_16px_rgba(56,189,248,0.22)] transition-colors"
+                className="px-3 py-1.5 bg-sky-500/25 hover:bg-sky-500/40 border border-sky-400 text-sky-100 text-[10px] sm:text-[11px] font-bold uppercase tracking-wider rounded-sm flex items-center gap-1.5 shadow-[0_0_16px_rgba(56,189,248,0.22)] transition-colors cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5 text-sky-300" />
                 <span>{isInstallable ? 'Install App' : 'Get Phone App'}</span>
               </button>
-            )}
-
-            <div
-              className="bg-[#040b14]/84 border border-cyan-400/40 px-2.5 sm:px-3 py-1.5 rounded-sm text-[10px] sm:text-[11px] text-cyan-200 flex items-center gap-1.5 uppercase tracking-wider"
-              title={deviceInfo.detailsTooltip}
-            >
-              {deviceInfo.formFactor === 'phone' ? (
-                <Smartphone className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-              ) : deviceInfo.formFactor === 'tablet' ? (
-                <Tablet className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-              ) : (
-                <Monitor className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
-              )}
-              <span>{deviceInfo.displayLabel}</span>
             </div>
-
-            <div className="bg-[#040b14]/84 border border-fuchsia-400/35 px-3 py-1.5 rounded-sm text-[10px] sm:text-[11px] text-fuchsia-200 flex items-center gap-1.5">
-              <Database className="w-3.5 h-3.5 text-fuchsia-400" />
-              <span>{backendStatus || 'PYTHON SQLITE'}</span>
-            </div>
-          </div>
+          )}
         </div>
 
         <div className="title-screen__main max-w-xl my-auto pointer-events-auto">
           <svg
             viewBox="0 0 560 112"
-            className="title-screen__logo w-full max-w-lg h-auto drop-shadow-[0_0_22px_rgba(0,255,136,0.35)]"
+            className="title-screen__logo w-full max-w-[300px] sm:max-w-lg h-auto drop-shadow-[0_0_22px_rgba(0,255,136,0.35)]"
             aria-label="Vanguard Vector"
           >
             <defs>
@@ -1333,141 +1327,199 @@ export const GameModals: React.FC<GameModalsProps> = ({
             </text>
           </svg>
 
-          <p className="title-screen__description mt-2 text-xs sm:text-sm text-slate-300/90 max-w-md leading-relaxed">
-            30 levels across 15 deep-space cyberpunk arenas with an end-of-level boss fight in every stage.
-            Auto-firing weapons, fragment upgrades, enemy bombs, and 8 cyberpunk hangar jets with special powers.
+          <p className="title-screen__description mt-2 text-[11px] sm:text-sm text-slate-300/90 leading-snug">
+            30 cyber-trench levels, bosses in every sector, and 8 upgradeable jets.
           </p>
 
-          <div className="title-screen__primary-actions mt-5 flex flex-wrap items-center gap-3">
+          <div className="title-screen__primary-actions mt-4 sm:mt-5 flex flex-wrap items-center gap-2.5">
             <button
               type="button"
               onClick={() => onStartNewGame(1)}
-              className="px-6 py-3 bg-emerald-500 hover:bg-emerald-400 text-[#020806] font-extrabold text-sm tracking-[0.2em] uppercase rounded-sm shadow-[0_0_25px_rgba(0,255,136,0.4)] flex items-center gap-2 transition-colors"
+              className="w-full sm:w-auto min-h-[48px] px-7 py-3 bg-emerald-500 hover:bg-emerald-400 text-[#020806] font-extrabold text-sm sm:text-base tracking-[0.2em] uppercase rounded-sm shadow-[0_0_26px_rgba(0,255,136,0.42)] flex items-center justify-center gap-2.5 transition-colors cursor-pointer"
             >
-              <Play className="w-4 h-4 fill-current" />
+              <Play className="w-4 h-4 sm:w-5 sm:h-5 fill-current" />
               <span>Launch Mission</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenCoop}
-              className="px-5 py-3 bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400 text-sky-100 font-extrabold text-xs tracking-[0.18em] uppercase rounded-sm shadow-[0_0_20px_rgba(56,189,248,0.22)] flex items-center gap-2 transition-colors"
-            >
-              <Users className="w-4 h-4 text-sky-300" />
-              <span>2P Co-Op Arena</span>
             </button>
 
             {autosaveSlot && (
               <button
                 type="button"
                 onClick={() => onLoadSlot(autosaveSlot)}
-                className="px-5 py-3 bg-[#06131f]/90 hover:bg-fuchsia-500/25 border border-fuchsia-400/70 text-fuchsia-200 font-bold text-xs tracking-[0.18em] uppercase rounded-sm flex items-center gap-2 transition-colors"
+                className="min-h-[44px] px-4 py-2.5 bg-[#06131f]/90 hover:bg-fuchsia-500/25 border border-fuchsia-400/70 text-fuchsia-200 font-bold text-xs tracking-[0.16em] uppercase rounded-sm flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
-                <FolderOpen className="w-4 h-4" />
+                <FolderOpen className="w-3.5 h-3.5" />
                 <span>Resume Lvl {autosaveSlot.wave}</span>
               </button>
             )}
           </div>
 
-          <div className="title-screen__secondary-actions mt-4 flex flex-wrap items-center gap-2">
+          <div className="title-screen__secondary-actions mt-3 flex flex-wrap items-center gap-1.5 sm:gap-2">
+            <button
+              type="button"
+              onClick={onOpenCoop}
+              className="min-h-[38px] px-3 py-1.5 bg-[#040b14]/90 hover:border-sky-400 border border-sky-400/50 text-sky-200 text-[11px] font-semibold uppercase tracking-wider rounded-sm flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <Users className="w-3.5 h-3.5 text-sky-300" />
+              <span>Co-op</span>
+            </button>
             <button
               type="button"
               onClick={() => setActiveTab('hangar')}
-              className="px-3.5 py-2 bg-[#040b14]/90 hover:border-emerald-400 border border-amber-400/50 text-amber-200 text-xs font-semibold uppercase tracking-wider rounded-sm flex items-center gap-1.5"
+              className="min-h-[38px] px-3 py-1.5 bg-[#040b14]/90 hover:border-amber-400 border border-amber-400/45 text-amber-200 text-[11px] font-semibold uppercase tracking-wider rounded-sm flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               <Plane className="w-3.5 h-3.5 text-amber-300" />
-              <span>Hangar · Jets ({profile?.credits ?? 0} CR)</span>
+              <span>Hangar</span>
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('slots')}
-              className="px-3.5 py-2 bg-[#040b14]/90 hover:border-emerald-400 border border-slate-600/70 text-slate-200 text-xs font-semibold uppercase tracking-wider rounded-sm flex items-center gap-1.5"
+              className="min-h-[38px] px-3 py-1.5 bg-[#040b14]/90 hover:border-emerald-400 border border-slate-600/70 text-slate-200 text-[11px] font-semibold uppercase tracking-wider rounded-sm flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               <Save className="w-3.5 h-3.5 text-emerald-300" />
-              <span>Saves ({slots.length})</span>
+              <span>Saves</span>
             </button>
             <button
               type="button"
               onClick={() => setActiveTab('leaderboard')}
-              className="px-3.5 py-2 bg-[#040b14]/90 hover:border-emerald-400 border border-slate-600/70 text-slate-200 text-xs font-semibold uppercase tracking-wider rounded-sm flex items-center gap-1.5"
+              className="min-h-[38px] px-3 py-1.5 bg-[#040b14]/90 hover:border-emerald-400 border border-slate-600/70 text-slate-200 text-[11px] font-semibold uppercase tracking-wider rounded-sm flex items-center gap-1.5 transition-colors cursor-pointer"
             >
               <Trophy className="w-3.5 h-3.5 text-fuchsia-300" />
               <span>Leaderboard</span>
             </button>
             <button
               type="button"
-              onClick={onOpenTutorials}
-              className="px-3.5 py-2 bg-[#040b14]/90 hover:border-sky-400 border border-sky-400/50 text-sky-200 text-xs font-semibold uppercase tracking-wider rounded-sm flex items-center gap-1.5"
+              onClick={() => setShowTitleSettings(true)}
+              className="min-h-[38px] px-3 py-1.5 bg-[#040b14]/90 hover:border-emerald-400 border border-slate-600/70 text-slate-200 text-[11px] font-semibold uppercase tracking-wider rounded-sm flex items-center gap-1.5 transition-colors cursor-pointer"
             >
-              <BookOpen className="w-3.5 h-3.5 text-sky-300" />
-              <span>Tutorials</span>
+              <Settings className="w-3.5 h-3.5 text-slate-300" />
+              <span>Settings</span>
             </button>
-            <button
-              type="button"
-              onClick={onToggleGraphicsQuality}
-              className={`px-3.5 py-2 bg-[#040b14]/90 border text-xs font-semibold uppercase tracking-wider rounded-sm flex items-center gap-1.5 ${
-                graphicsQuality === 'high'
-                  ? 'border-emerald-400/55 text-emerald-200 hover:border-emerald-300'
-                  : graphicsQuality === 'auto'
-                  ? 'border-sky-400/55 text-sky-200 hover:border-sky-300'
-                  : graphicsQuality === 'medium'
-                  ? 'border-amber-400/55 text-amber-200 hover:border-amber-300'
-                  : 'border-slate-600/80 text-slate-300 hover:border-slate-400'
-              }`}
-              title="Cycle graphics quality: Auto, High, Medium, Low"
-            >
-              <SlidersHorizontal
-                className={`w-3.5 h-3.5 ${
-                  graphicsQuality === 'high'
-                    ? 'text-emerald-300'
-                    : graphicsQuality === 'auto'
-                    ? 'text-sky-300'
-                    : graphicsQuality === 'medium'
-                    ? 'text-amber-300'
-                    : 'text-slate-400'
-                }`}
-              />
-              <span>GFX: {formatGraphicsQualityLabel(graphicsQuality)}</span>
-            </button>
-            <AudioMixerButton
-              variant="title"
-              muted={muted}
-              musicVolume={musicVolume}
-              sfxVolume={sfxVolume}
-              onToggleMute={onToggleMute}
-              onMusicVolumeChange={onMusicVolumeChange}
-              onSfxVolumeChange={onSfxVolumeChange}
-            />
-            <label className="px-2.5 py-1.5 bg-[#040b14]/90 border border-amber-400/50 text-amber-200 text-xs font-semibold uppercase tracking-wider rounded-sm flex items-center gap-1.5">
-              <span className="text-[10px] text-amber-300/90">Test:</span>
-              <select
-                aria-label="Temporary level selector"
-                defaultValue=""
-                onChange={(e) => {
-                  const lvl = Number(e.target.value);
-                  if (lvl >= 1 && lvl <= LEVELS.length) {
-                    onStartNewGame(lvl);
-                    e.target.value = '';
-                  }
-                }}
-                className="bg-transparent text-amber-100 text-xs font-semibold uppercase focus:outline-none cursor-pointer"
-              >
-                <option value="" className="bg-[#06101b] text-slate-300">
-                  Pick Arena...
-                </option>
-                {LEVELS.filter((_, i) => i % 2 === 0).map((cfg) => (
-                  <option key={cfg.level} value={cfg.level} className="bg-[#06101b] text-slate-100">
-                    L{cfg.level} · {ARENA_THEMES[cfg.arena].name}
-                  </option>
-                ))}
-              </select>
-            </label>
           </div>
         </div>
 
-        <div className="title-screen__footer text-center text-[10px] sm:text-xs tracking-[0.15em] text-emerald-300/80 uppercase">
-          WASD / Touch Move · Space/F Afterburner · Q Special · R Missiles · C Shield Pulse · Shift Roll · Esc Pause
+        <div className="title-screen__footer text-center text-[10px] sm:text-[11px] tracking-[0.14em] text-emerald-300/75 uppercase">
+          WASD / Touch Move · Space/F Afterburner · Q Special · R Missiles · C Shield Pulse · Esc Pause
         </div>
+
+        {showTitleSettings && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 pointer-events-auto"
+            onClick={() => setShowTitleSettings(false)}
+          >
+            <div
+              className="w-full max-w-sm bg-[#06101b]/95 border border-emerald-400/50 p-4 sm:p-5 rounded-sm space-y-4 shadow-[0_0_32px_rgba(16,185,129,0.2)]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                <h3 className="text-sm font-bold text-emerald-300 uppercase tracking-[0.18em] flex items-center gap-2">
+                  <Settings className="w-4 h-4" />
+                  <span>Settings</span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setShowTitleSettings(false)}
+                  aria-label="Close settings"
+                  className="p-1 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTitleSettings(false);
+                    onOpenTutorials();
+                  }}
+                  className="w-full min-h-[42px] px-3.5 py-2 bg-[#040b14] hover:border-sky-400 border border-sky-400/45 text-sky-200 text-xs font-semibold uppercase tracking-wider rounded-sm flex items-center justify-between cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <BookOpen className="w-3.5 h-3.5 text-sky-300" />
+                    <span>Tutorials</span>
+                  </span>
+                  <span className="text-[10px] text-sky-300/80">Open</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={onToggleGraphicsQuality}
+                  className="w-full min-h-[42px] px-3.5 py-2 bg-[#040b14] hover:border-emerald-400 border border-slate-600/70 text-slate-200 text-xs font-semibold uppercase tracking-wider rounded-sm flex items-center justify-between cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-300" />
+                    <span>Graphics</span>
+                  </span>
+                  <span className="text-[11px] font-bold text-emerald-300">
+                    {formatGraphicsQualityLabel(graphicsQuality)}
+                  </span>
+                </button>
+              </div>
+
+              <div className="border-t border-slate-800 pt-3 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold uppercase tracking-[0.16em] text-slate-300">
+                    Audio
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onToggleMute}
+                    className={`min-h-[32px] px-2.5 py-1 border rounded-sm text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5 cursor-pointer ${
+                      muted
+                        ? 'border-rose-400/70 text-rose-300 bg-rose-500/10'
+                        : 'border-emerald-400/60 text-emerald-200 bg-emerald-500/10'
+                    }`}
+                  >
+                    {muted ? (
+                      <VolumeX className="w-3.5 h-3.5" />
+                    ) : (
+                      <Volume2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>{muted ? 'Muted' : 'Sound On'}</span>
+                  </button>
+                </div>
+
+                <label className="block space-y-1">
+                  <div className="flex items-center justify-between text-[10px] uppercase tracking-wider">
+                    <span className="flex items-center gap-1.5 text-slate-200 font-bold">
+                      <Music className="w-3 h-3 text-sky-300" />
+                      <span>Music</span>
+                    </span>
+                    <span className="text-sky-200 tabular-nums font-bold">{musicPct}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={musicPct}
+                    onChange={(e) => onMusicVolumeChange(Number(e.target.value) / 100)}
+                    className="w-full h-1.5 bg-slate-800 rounded-sm appearance-none cursor-pointer accent-sky-400"
+                  />
+                </label>
+
+                <label className="block space-y-1">
+                  <div className="flex items-center justify-between text-[10px] uppercase tracking-wider">
+                    <span className="flex items-center gap-1.5 text-slate-200 font-bold">
+                      <Zap className="w-3 h-3 text-amber-300" />
+                      <span>Effects</span>
+                    </span>
+                    <span className="text-amber-200 tabular-nums font-bold">{sfxPct}%</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    value={sfxPct}
+                    onChange={(e) => onSfxVolumeChange(Number(e.target.value) / 100)}
+                    className="w-full h-1.5 bg-slate-800 rounded-sm appearance-none cursor-pointer accent-amber-400"
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+        )}
 
         {showInstallGuide && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 pointer-events-auto">

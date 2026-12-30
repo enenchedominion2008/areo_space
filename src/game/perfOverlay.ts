@@ -7,6 +7,7 @@ export class PerfOverlay {
   private accumTime = 0;
   private accumFrames = 0;
   private currentFps = 0;
+  private visible = false;
 
   constructor(container: HTMLElement) {
     const el = document.createElement('div');
@@ -17,6 +18,7 @@ export class PerfOverlay {
     el.style.transform = 'translateX(-50%)';
     el.style.zIndex = '40';
     el.style.pointerEvents = 'none';
+    el.style.display = 'none';
     el.style.fontFamily = 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
     el.style.fontSize = '10px';
     el.style.lineHeight = '1.35';
@@ -37,6 +39,20 @@ export class PerfOverlay {
     return this.currentFps;
   }
 
+  public isVisible(): boolean {
+    return this.visible;
+  }
+
+  public setVisible(visible: boolean): void {
+    this.visible = visible;
+    this.el.style.display = visible ? 'block' : 'none';
+  }
+
+  public toggle(): boolean {
+    this.setVisible(!this.visible);
+    return this.visible;
+  }
+
   public sample(rawDt: number, calls: number, triangles: number, label: string): void {
     this.accumTime += rawDt;
     this.accumFrames++;
@@ -46,6 +62,8 @@ export class PerfOverlay {
     this.currentFps = fps;
     this.accumTime = 0;
     this.accumFrames = 0;
+
+    if (!this.visible) return;
 
     const trisLabel =
       triangles >= 1_000_000

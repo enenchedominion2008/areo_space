@@ -82,6 +82,10 @@ const INITIAL_HUD: HudSnapshot = {
   dangerAlert: false,
   hitFlash: 0,
   bannerText: null,
+  bannerPriority: 'normal',
+  bannerSeq: 0,
+  pickupText: null,
+  pickupSeq: 0,
   bossName: null,
   bossHpRatio: 0,
   bossChaseActive: false,
@@ -925,6 +929,12 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+      if (e.code === 'F3') {
+        e.preventDefault();
+        engineRef.current?.togglePerfOverlay();
+        return;
+      }
       if (showIntroVideo) {
         if (e.code === 'Escape' || e.code === 'Space' || e.code === 'Enter') {
           e.preventDefault();
@@ -932,7 +942,6 @@ export default function App() {
         }
         return;
       }
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
       if (tutorialMode !== 'inactive') {
         if (e.code === 'Escape') {
           e.preventDefault();

@@ -479,3 +479,58 @@ body,
   }
 }
 
+@keyframes hudBannerPop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0);
+  }
+  12% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  72% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -4px, 0);
+  }
+}
+
+@keyframes hudPickupPop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 4px, 0);
+  }
+  14% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  72% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -5px, 0);
+  }
+}
+
+.hud-banner-pop {
+  animation: hudBannerPop 1500ms ease-out forwards;
+  will-change: transform, opacity;
+}
+
+.hud-pickup-pop {
+  animation: hudPickupPop 1450ms ease-out forwards;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-banner-pop,
+  .hud-pickup-pop {
+    animation-duration: 1500ms;
+    transform: none !important;
+  }
+}
