@@ -1498,6 +1498,9 @@ function buildSpecialEnemyModel(kind: EnemyKind, scaleFactor: number): EnemyRig 
   const baseEmissives: THREE.Color[] = [];
   const baseEmissiveIntensities: number[] = [];
 
+  const enemyTex = getEnemyHullTextures();
+  const trimTex = getTrimMetalTextures();
+
   const reg = (m: THREE.Mesh) => {
     const mat = m.material as THREE.MeshStandardMaterial;
     hitMeshes.push(m);
@@ -1506,139 +1509,266 @@ function buildSpecialEnemyModel(kind: EnemyKind, scaleFactor: number): EnemyRig 
     return m;
   };
 
-  const makeHullMat = (color: number, emissive: number, ei = 0.55) =>
+  const rimHex =
+    kind === 'kamikaze'
+      ? 0xff3b30
+      : kind === 'shielded'
+      ? 0x38bdf8
+      : kind === 'sniper'
+      ? 0xfacc15
+      : kind === 'mine_layer'
+      ? 0xf97316
+      : 0xd946ef;
+  const rimVec = new THREE.Color(rimHex);
+
+  const attachRim = (mat: THREE.MeshStandardMaterial, power = 2.15, strength = 1.6) => {
+    mat.customProgramCacheKey = () => `spec-rim-${rimHex.toString(16)}-${power}`;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uRimColor = { value: rimVec };
+      shader.uniforms.uRimPower = { value: power };
+      shader.uniforms.uRimStrength = { value: strength };
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform vec3 uRimColor;
+uniform float uRimPower;
+uniform float uRimStrength;`
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+float _rimNdv = clamp(dot(normalize(vNormal), normalize(vViewPosition)), 0.0, 1.0);
+totalEmissiveRadiance += uRimColor * pow(1.0 - _rimNdv, uRimPower) * uRimStrength;`
+        );
+    };
+    return mat;
+  };
+
+  const makeHullMat = (color: number, emissive: number, ei = 0.85) =>
+    attachRim(
+      new THREE.MeshStandardMaterial({
+        color,
+        map: enemyTex.map,
+        bumpMap: enemyTex.bumpMap,
+        bumpScale: 0.075,
+        roughnessMap: enemyTex.roughnessMap,
+        emissive,
+        emissiveMap: enemyTex.emissiveMap,
+        emissiveIntensity: ei,
+        metalness: 0.78,
+        roughness: 0.44,
+        envMapIntensity: 1.5,
+      })
+    );
+
+  const makeTrimMat = (color = 0x2a3340) =>
     new THREE.MeshStandardMaterial({
       color,
-      emissive,
-      emissiveIntensity: ei,
-      metalness: 0.72,
-      roughness: 0.34,
+      map: trimTex.map,
+      bumpMap: trimTex.bumpMap,
+      bumpScale: 0.05,
+      roughnessMap: trimTex.roughnessMap,
+      metalness: 0.86,
+      roughness: 0.32,
+      envMapIntensity: 1.65,
     });
 
-  const makeAccentMat = (color: number, emissive: number, ei = 1.65) =>
+  const makeAccentMat = (color: number, emissive: number, ei = 1.9) =>
     new THREE.MeshStandardMaterial({
       color,
       emissive,
       emissiveIntensity: ei,
       metalness: 0.25,
-      roughness: 0.18,
+      roughness: 0.16,
     });
 
+  const addM = (geo: THREE.BufferGeometry, mat: THREE.Material, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1) => {
+    const m = reg(new THREE.Mesh(geo, mat));
+    m.position.set(x, y, z);
+    m.rotation.set(rx, ry, rz);
+    m.scale.set(sx, sy, sz);
+    group.add(m);
+    return m;
+  };
+
   let coreMesh: THREE.Mesh;
-  let haloZ = 1.6;
-  let haloRadius = 1.4;
+  let haloZ = 1.85;
+  let haloRadius = 1.5;
 
   if (kind === 'kamikaze') {
-    // Sleek crimson-orange dart needle that charges straight at the player
-    const hull = makeHullMat(0x520b15, 0xff2244, 0.75);
-    const accent = makeAccentMat(0xffd7ba, 0xff3b30, 1.9);
-    const body = reg(new THREE.Mesh(new THREE.ConeGeometry(0.72, 3.2, 4), hull));
-    body.rotation.x = Math.PI / 2;
-    group.add(body);
-    const wing = reg(new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.12, 0.85), hull));
-    wing.position.set(0, 0, -0.45);
-    group.add(wing);
-    const stripe = reg(new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.16, 0.16), accent));
-    stripe.position.set(0, 0.05, -0.25);
-    group.add(stripe);
-    coreMesh = reg(new THREE.Mesh(new THREE.OctahedronGeometry(0.45, 0), accent));
-    coreMesh.position.set(0, 0, 1.35);
-    group.add(coreMesh);
-    haloRadius = 1.25;
+    // Crimson Dart Interceptor: aggressive arrowhead hull, forward-swept razor blades, ramming tusks & exposed warhead
+    const hull = makeHullMat(0x5b121e, 0xff2244, 1.05);
+    const trim = makeTrimMat(0x28171c);
+    const accent = makeAccentMat(0xffd7ba, 0xff3b30, 2.15);
+
+    addM(new THREE.ConeGeometry(0.76, 3.6, 4), hull, 0, 0, 0.2, Math.PI / 2, Math.PI / 4, 0, 1.1, 0.62, 1);
+    addM(new THREE.BoxGeometry(1.1, 0.42, 2.1), hull, 0, 0.08, -0.55);
+    addM(new THREE.BoxGeometry(0.24, 0.72, 1.45), trim, 0, 0.44, -0.82, -0.24, 0, 0);
+    addM(new THREE.BoxGeometry(0.55, 0.24, 1.8), trim, 0, -0.22, -0.35);
+
+    for (const side of [-1, 1]) {
+      // Swept razor main wings
+      addM(new THREE.BoxGeometry(1.65, 0.12, 0.85), hull, side * 1.12, -0.02, -0.55, 0, side * 0.46, side * -0.14);
+      // Forward ramming scythe tusk
+      addM(new THREE.ConeGeometry(0.18, 2.3, 4), trim, side * 0.88, -0.02, 0.95, Math.PI / 2, side * -0.12, 0);
+      // Leading edge plasma strip
+      addM(new THREE.BoxGeometry(1.68, 0.09, 0.14), accent, side * 1.1, 0.05, -0.18, 0, side * 0.46, side * -0.14);
+      // Twin recessed thruster pods
+      addM(new THREE.CylinderGeometry(0.26, 0.34, 1.1, 8), trim, side * 0.46, 0, -1.55, Math.PI / 2, 0, 0);
+      addM(new THREE.CylinderGeometry(0.19, 0.12, 0.3, 8), accent, side * 0.46, 0, -2.1, Math.PI / 2, 0, 0);
+    }
+
+    // Glowing exposed nose warhead core
+    addM(new THREE.TorusGeometry(0.52, 0.08, 6, 16), trim, 0, 0, 1.05);
+    coreMesh = addM(new THREE.OctahedronGeometry(0.46, 0), accent, 0, 0, 1.48, 0, 0, 0, 0.9, 0.9, 1.35);
+    haloZ = 1.95;
+    haloRadius = 1.35;
   } else if (kind === 'shielded') {
-    // Bulky cobalt-cyan armored saucer with translucent energy barrier
-    const hull = makeHullMat(0x172b4d, 0x0ea5e9, 0.52);
-    const accent = makeAccentMat(0xe0f2fe, 0x38bdf8, 1.6);
-    const body = reg(new THREE.Mesh(new THREE.CylinderGeometry(1.45, 1.65, 0.95, 8), hull));
-    group.add(body);
-    for (const side of [-1, 1]) {
-      const pod = reg(new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.75, 1.85), hull));
-      pod.position.set(side * 1.55, 0, 0.1);
-      group.add(pod);
+    // Aegis Shield Frigate: tiered armored saucer, 4 emitter pylons, heavy side nacelles & projector domes
+    const hull = makeHullMat(0x1f3a60, 0x0ea5e9, 0.82);
+    const trim = makeTrimMat(0x1f2d3f);
+    const accent = makeAccentMat(0xe0f2fe, 0x38bdf8, 1.95);
+
+    addM(new THREE.CylinderGeometry(1.38, 1.72, 0.92, 8), hull, 0, 0, 0);
+    addM(new THREE.CylinderGeometry(0.95, 1.25, 0.45, 8), trim, 0, 0.62, 0);
+    addM(new THREE.CylinderGeometry(1.05, 0.72, 0.35, 8), trim, 0, -0.58, 0);
+    addM(new THREE.TorusGeometry(1.52, 0.12, 6, 8), accent, 0, 0, 0, Math.PI / 2, 0, 0);
+
+    // 4 radial shield emitter pylons with glowing capacitor rings
+    for (let k = 0; k < 4; k++) {
+      const ang = (k / 4) * Math.PI * 2 + Math.PI / 4;
+      const px = Math.cos(ang) * 1.48;
+      const pz = Math.sin(ang) * 1.48;
+      addM(new THREE.BoxGeometry(0.42, 0.85, 0.42), trim, px, 0.25, pz, 0, -ang, 0);
+      addM(new THREE.SphereGeometry(0.24, 8, 8), accent, px, 0.78, pz);
     }
-    const ring = reg(new THREE.Mesh(new THREE.TorusGeometry(1.38, 0.1, 6, 8), accent));
-    ring.rotation.x = Math.PI / 2;
-    group.add(ring);
-    coreMesh = reg(new THREE.Mesh(new THREE.SphereGeometry(0.55, 10, 10), accent));
-    coreMesh.position.set(0, 0.1, 1.35);
-    group.add(coreMesh);
-    haloZ = 1.75;
-    haloRadius = 1.8;
+
+    for (const side of [-1, 1]) {
+      // Heavy armored flank nacelles
+      addM(new THREE.BoxGeometry(0.72, 0.78, 2.35), hull, side * 1.88, -0.05, -0.08);
+      addM(new THREE.BoxGeometry(0.32, 0.34, 2.55), trim, side * 2.15, 0.15, -0.05);
+      addM(new THREE.CylinderGeometry(0.28, 0.36, 0.55, 8), accent, side * 1.88, -0.05, -1.35, Math.PI / 2, 0, 0);
+    }
+
+    coreMesh = addM(new THREE.SphereGeometry(0.54, 12, 10), accent, 0, 0.08, 1.42);
+    haloZ = 1.95;
+    haloRadius = 2.0;
   } else if (kind === 'sniper') {
-    // Elongated twin-rail yellow-white sniper craft
-    const hull = makeHullMat(0x272a36, 0xfacc15, 0.45);
-    const accent = makeAccentMat(0xfef08a, 0xfacc15, 1.9);
-    const spine = reg(new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.6, 2.9), hull));
-    group.add(spine);
+    // Rail-Valkyrie Marksman: sleek twin-rail electromagnetic rifle ship with cooling collars & optic dome
+    const hull = makeHullMat(0x313646, 0xfacc15, 0.72);
+    const trim = makeTrimMat(0x1e222b);
+    const accent = makeAccentMat(0xfef08a, 0xfacc15, 2.1);
+
+    addM(new THREE.BoxGeometry(0.95, 0.58, 3.2), hull, 0, 0, -0.2);
+    addM(new THREE.ConeGeometry(0.58, 1.4, 4), trim, 0, 0.05, 1.75, Math.PI / 2, Math.PI / 4, 0, 0.9, 0.65, 1);
+    addM(new THREE.SphereGeometry(0.36, 10, 8), accent, 0, 0.42, 0.25); // Dorsal targeting optic
+    addM(new THREE.CylinderGeometry(0.42, 0.48, 0.2, 10), trim, 0, 0.28, 0.25);
+
     for (const side of [-1, 1]) {
-      const rail = reg(new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 4.1), accent));
-      rail.position.set(side * 0.58, 0, 0.7);
-      group.add(rail);
-      const wing = reg(new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.12, 0.75), hull));
-      wing.position.set(side * 1.25, 0, -0.5);
-      wing.rotation.z = side * 0.22;
-      group.add(wing);
+      // Long twin electromagnetic railgun barrels
+      addM(new THREE.BoxGeometry(0.24, 0.28, 4.7), trim, side * 0.62, 0.02, 0.85);
+      addM(new THREE.BoxGeometry(0.11, 0.14, 4.85), accent, side * 0.62, 0.02, 0.92);
+      // 4 accelerator cooling collars along each rail
+      for (const cz of [0.1, 1.0, 1.9, 2.75]) {
+        addM(new THREE.BoxGeometry(0.38, 0.42, 0.18), trim, side * 0.62, 0.02, cz);
+      }
+      // X-tail stabilizer wings
+      addM(new THREE.BoxGeometry(1.55, 0.12, 0.92), hull, side * 1.25, 0.22, -0.82, 0, side * -0.25, side * 0.36);
+      addM(new THREE.BoxGeometry(1.05, 0.1, 0.65), trim, side * 1.02, -0.34, -0.95, 0, side * -0.2, side * -0.45);
+      // Thruster exhaust
+      addM(new THREE.CylinderGeometry(0.22, 0.3, 0.85, 8), trim, side * 0.34, 0, -1.95, Math.PI / 2, 0, 0);
+      addM(new THREE.CylinderGeometry(0.16, 0.1, 0.26, 8), accent, side * 0.34, 0, -2.4, Math.PI / 2, 0, 0);
     }
-    coreMesh = reg(new THREE.Mesh(new THREE.OctahedronGeometry(0.42, 0), accent));
-    coreMesh.position.set(0, 0, 1.65);
-    group.add(coreMesh);
-    haloZ = 2.05;
-    haloRadius = 1.1;
+
+    coreMesh = addM(new THREE.OctahedronGeometry(0.42, 0), accent, 0, 0.02, 2.45);
+    haloZ = 2.75;
+    haloRadius = 1.2;
   } else if (kind === 'mine_layer') {
-    // Wide amber-orange industrial mine barge
-    const hull = makeHullMat(0x452208, 0xf59e0b, 0.55);
-    const accent = makeAccentMat(0xfde68a, 0xf97316, 1.75);
-    const deck = reg(new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.75, 2.1), hull));
-    group.add(deck);
-    for (const side of [-1, 1]) {
-      const pontoon = reg(new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 2.8, 8), hull));
-      pontoon.rotation.x = Math.PI / 2;
-      pontoon.position.set(side * 1.75, -0.25, 0);
-      group.add(pontoon);
-      const lamp = reg(new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.22, 0.25), accent));
-      lamp.position.set(side * 1.1, 0.45, 0.9);
-      group.add(lamp);
+    // Heavy Foundry Minelayer: industrial catamaran barge with bridge deck, gantry rack & 3 suspended armed mines
+    const hull = makeHullMat(0x5a2d0c, 0xf59e0b, 0.78);
+    const trim = makeTrimMat(0x28211b);
+    const accent = makeAccentMat(0xfde68a, 0xf97316, 2.0);
+
+    // Central armored deck & command bridge
+    addM(new THREE.BoxGeometry(3.4, 0.72, 2.3), hull, 0, 0.15, 0);
+    addM(new THREE.BoxGeometry(1.9, 0.62, 1.35), trim, 0, 0.72, 0.22);
+    addM(new THREE.BoxGeometry(1.55, 0.22, 0.18), accent, 0, 0.76, 0.92); // bridge viewport slit
+    // Rear mine release gantry arches
+    addM(new THREE.BoxGeometry(3.2, 0.26, 0.32), trim, 0, -0.35, -0.95);
+    // 3 visible armed spherical proximity mines suspended below deck
+    for (const mx of [-0.95, 0, 0.95]) {
+      addM(new THREE.SphereGeometry(0.38, 10, 8), trim, mx, -0.62, -0.25);
+      addM(new THREE.SphereGeometry(0.18, 6, 6), accent, mx, -0.62, 0.08);
     }
-    coreMesh = reg(new THREE.Mesh(new THREE.SphereGeometry(0.55, 10, 10), accent));
-    coreMesh.position.set(0, -0.35, 1.0);
-    group.add(coreMesh);
-    haloRadius = 1.85;
+
+    for (const side of [-1, 1]) {
+      // Heavy ribbed twin catamaran pontoons
+      addM(new THREE.CylinderGeometry(0.52, 0.56, 3.1, 8), hull, side * 1.85, -0.15, 0, Math.PI / 2, 0, 0);
+      addM(new THREE.BoxGeometry(0.68, 0.55, 0.32), trim, side * 1.85, -0.15, 1.55); // bow bumper
+      addM(new THREE.BoxGeometry(0.62, 0.18, 2.4), accent, side * 1.85, 0.36, 0); // safety light strip
+      // Dual dorsal hazard beacons
+      addM(new THREE.BoxGeometry(0.36, 0.32, 0.36), accent, side * 1.25, 0.72, -0.55);
+      // Heavy aft propulsion nozzle
+      addM(new THREE.CylinderGeometry(0.36, 0.44, 0.65, 8), trim, side * 1.85, -0.15, -1.75, Math.PI / 2, 0, 0);
+    }
+
+    coreMesh = addM(new THREE.SphereGeometry(0.52, 10, 10), accent, 0, -0.02, 1.28);
+    haloZ = 1.68;
+    haloRadius = 1.95;
   } else if (kind === 'splitter') {
-    // Twin-core magenta/lime bio-hex ship that splits into 2 mini fighters
-    const hull = makeHullMat(0x3b0f47, 0xd946ef, 0.65);
-    const lime = makeAccentMat(0xd9f99d, 0xa3e635, 1.75);
+    // Twin-Core Symbiote Cruiser: unmistakable dual-lobe hull connected by glowing lime energy bridge
+    const hull = makeHullMat(0x4a125a, 0xd946ef, 0.95);
+    const trim = makeTrimMat(0x281834);
+    const lime = makeAccentMat(0xd9f99d, 0xa3e635, 2.0);
+
+    // Central breakable energy bridge linking the two future mini-fighters
+    addM(new THREE.BoxGeometry(1.15, 0.28, 0.48), lime, 0, 0, 0.15);
+    addM(new THREE.BoxGeometry(1.25, 0.18, 0.24), trim, 0, 0.22, -0.35);
+
     for (const side of [-1, 1]) {
-      const pod = reg(new THREE.Mesh(new THREE.OctahedronGeometry(0.95, 0), hull));
-      pod.scale.set(0.85, 0.65, 1.45);
-      pod.position.set(side * 0.92, 0, 0);
-      group.add(pod);
-      const blade = reg(new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.12, 0.6), lime));
-      blade.position.set(side * 1.65, 0, 0.1);
-      group.add(blade);
+      // Twin sculpted fuselage pods
+      addM(new THREE.OctahedronGeometry(0.92, 1), hull, side * 1.05, 0, 0, 0, 0, 0, 0.85, 0.62, 1.48);
+      // Dorsal spine crest
+      addM(new THREE.BoxGeometry(0.26, 0.48, 1.65), trim, side * 1.05, 0.45, -0.25);
+      // Swept mantis side blades
+      addM(new THREE.BoxGeometry(1.05, 0.12, 0.72), hull, side * 1.88, 0.02, -0.05, 0, side * 0.35, side * -0.18);
+      addM(new THREE.BoxGeometry(1.08, 0.09, 0.14), lime, side * 1.88, 0.08, 0.32, 0, side * 0.35, side * -0.18);
+      // Forward mandible fangs
+      addM(new THREE.ConeGeometry(0.18, 1.15, 4), trim, side * 0.82, -0.08, 1.52, Math.PI / 2, 0, 0);
+      // Independent glowing bio-core on each lobe
+      addM(new THREE.SphereGeometry(0.32, 8, 8), lime, side * 1.05, 0.08, 1.18);
+      // Rear thruster pod
+      addM(new THREE.CylinderGeometry(0.26, 0.34, 0.8, 8), trim, side * 1.05, 0, -1.45, Math.PI / 2, 0, 0);
     }
-    coreMesh = reg(new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.32, 0.55), lime));
-    coreMesh.position.set(0, 0, 0.65);
-    group.add(coreMesh);
-    haloRadius = 1.6;
+
+    coreMesh = addM(new THREE.BoxGeometry(1.05, 0.32, 0.56), lime, 0, 0, 0.72);
+    haloZ = 1.75;
+    haloRadius = 1.75;
   } else {
-    // split_mini: nimble half-size magenta-lime shard fighter
-    const hull = makeHullMat(0x4c105c, 0xe879f9, 0.8);
-    const lime = makeAccentMat(0xd9f99d, 0xa3e635, 1.85);
-    const body = reg(new THREE.Mesh(new THREE.OctahedronGeometry(0.85, 0), hull));
-    body.scale.set(0.85, 0.6, 1.35);
-    group.add(body);
-    coreMesh = reg(new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.2, 0.45), lime));
-    coreMesh.position.set(0, 0, 0.85);
-    group.add(coreMesh);
-    haloRadius = 1.0;
+    // split_mini: nimble half-size mantis shard fighter mirroring one lobe of the splitter
+    const hull = makeHullMat(0x5b1670, 0xe879f9, 1.0);
+    const trim = makeTrimMat(0x281834);
+    const lime = makeAccentMat(0xd9f99d, 0xa3e635, 2.1);
+
+    addM(new THREE.OctahedronGeometry(0.84, 1), hull, 0, 0, 0, 0, 0, 0, 0.85, 0.62, 1.42);
+    addM(new THREE.BoxGeometry(0.22, 0.42, 1.25), trim, 0, 0.36, -0.25);
+    for (const side of [-1, 1]) {
+      addM(new THREE.BoxGeometry(0.88, 0.1, 0.55), hull, side * 0.78, 0, -0.08, 0, side * 0.42, side * -0.18);
+      addM(new THREE.BoxGeometry(0.88, 0.08, 0.12), lime, side * 0.78, 0.06, 0.22, 0, side * 0.42, side * -0.18);
+    }
+    addM(new THREE.CylinderGeometry(0.22, 0.28, 0.58, 8), trim, 0, 0, -1.18, Math.PI / 2, 0, 0);
+    coreMesh = addM(new THREE.OctahedronGeometry(0.36, 0), lime, 0, 0, 0.98);
+    haloZ = 1.35;
+    haloRadius = 1.05;
   }
 
   const telegraphHalo = new THREE.Mesh(
-    new THREE.RingGeometry(haloRadius * 0.72, haloRadius, 20),
+    new THREE.RingGeometry(haloRadius * 0.72, haloRadius, 24),
     new THREE.MeshBasicMaterial({
       color: 0xffaa22,
       transparent: true,
-      opacity: 0.75,
+      opacity: 0.78,
       side: THREE.DoubleSide,
     })
   );

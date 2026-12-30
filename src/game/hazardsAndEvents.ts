@@ -12,10 +12,26 @@ import {
 import type { ArenaThemeId } from './types';
 import type { CoopEventSync, CoopHazardItemSync, CoopPowerUpSync } from './multiplayerTypes';
 
+import { mergeNormalizedGeometries } from './geometryMerge';
+import {
+  getAsteroidRockTextures,
+  getBlastWallTextures,
+  getCargoContainerTexture,
+  getHazardStripeTexture,
+  getIceCrystalTextures,
+  getMagmaTextures,
+} from './hazardTextures';
+
 export interface HazardsCallbacks {
   onBanner: (text: string, duration?: number, priority?: 'normal' | 'boss') => void;
   onPickupText: (text: string) => void;
-  onPlayerHit: (damage: number, sourceX: number, sourceY: number, heavy?: boolean) => void;
+  onPlayerHit: (
+    damage: number,
+    sourceX: number,
+    sourceY: number,
+    heavy?: boolean,
+    pierceHullDamage?: number
+  ) => void;
   onNearMiss: (x: number, y: number) => void;
   onScoreBonus: (points: number) => void;
   onPowerUpCollected: (kind: PowerUpKind) => void;
@@ -48,9 +64,28 @@ interface HazardItem {
   hitPlayer: boolean;
   nearMissed: boolean;
   scale: number;
-  leftGate?: THREE.Mesh;
-  rightGate?: THREE.Mesh;
+  leftGate?: THREE.Object3D;
+  rightGate?: THREE.Object3D;
+  leftBroken?: boolean;
+  rightBroken?: boolean;
   cranePivot?: THREE.Group;
+}
+
+interface DebrisChunk {
+  active: boolean;
+  mesh: THREE.Mesh;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  rx: number;
+  ry: number;
+  rz: number;
+  life: number;
+  maxLife: number;
+  baseScale: number;
 }
 
 interface PowerUpItem {
@@ -117,6 +152,7 @@ export class HazardsAndEventsSystem {
   private rescueItem!: HazardItem;
   private ringPool: HazardItem[] = [];
   private powerUpPool: PowerUpItem[] = [];
+  private debrisPool: DebrisChunk[] = [];
 
   private sharedGeos: THREE.BufferGeometry[] = [];
   private sharedMats: THREE.Material[] = [];
@@ -177,271 +213,573 @@ export class HazardsAndEventsSystem {
       })
     );
 
-    // 1. Asteroids (Violet Void)
-    const rockGeo = this.trackGeo(new THREE.DodecahedronGeometry(1.45, 0));
+    const wallTex = getBlastWallTextures();
+    const stripeTex = getHazardStripeTexture();
+    const rockTex = getAsteroidRockTextures();
+    const magmaTex = getMagmaTextures();
+    const iceTex = getIceCrystalTextures();
+    const containerTex = getCargoContainerTexture();
+
+    const makeM = (x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0, sx = 1, sy = 1, sz = 1) =>
+      new THREE.Matrix4().compose(
+        new THREE.Vector3(x, y, z),
+        new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz)),
+        new THREE.Vector3(sx, sy, sz)
+      );
+
+    // 1. Asteroids (Violet Void) — cratered multi-boulder cluster with glowing violet ore spikes
+    const rockParts: Array<{ geometry: THREE.BufferGeometry; matrix?: THREE.Matrix4 }> = [];
+    const mainRock = new THREE.DodecahedronGeometry(1.38, 1);
+    const rp = mainRock.getAttribute('position');
+    for (let i = 0; i < rp.count; i++) {
+      const vx = rp.getX(i);
+      const vy = rp.getY(i);
+      const vz = rp.getZ(i);
+      const n = 1 + 0.17 * Math.sin(vx * 3.1 + vy * 2.2) * Math.cos(vz * 2.7 - vx * 1.4);
+      rp.setXYZ(i, vx * n, vy * n * 0.92, vz * n);
+    }
+    mainRock.computeVertexNormals();
+    rockParts.push({ geometry: mainRock });
+    rockParts.push({ geometry: new THREE.DodecahedronGeometry(0.68, 0), matrix: makeM(0.92, 0.48, 0.35, 0.4, 0.8, 0.2) });
+    rockParts.push({ geometry: new THREE.DodecahedronGeometry(0.56, 0), matrix: makeM(-0.88, -0.45, -0.25, 0.9, 0.2, 0.5) });
+    rockParts.push({ geometry: new THREE.DodecahedronGeometry(0.45, 0), matrix: makeM(0.25, -0.82, 0.62, 0.2, 1.1, 0.3) });
+    const rockGeo = this.trackGeo(mergeNormalizedGeometries(rockParts));
+    const oreGeo = this.trackGeo(
+      mergeNormalizedGeometries([
+        { geometry: new THREE.ConeGeometry(0.24, 1.15, 5), matrix: makeM(0.75, 0.88, 0.42, 0.2, 0.3, -0.58) },
+        { geometry: new THREE.ConeGeometry(0.2, 0.95, 5), matrix: makeM(-0.92, 0.35, 0.48, 0.3, 0.1, 1.05) },
+        { geometry: new THREE.ConeGeometry(0.18, 0.82, 5), matrix: makeM(0.18, -0.55, 1.08, 1.18, 0, -0.2) },
+      ])
+    );
     const rockMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0x4b3863,
-        emissive: 0x9333ea,
-        emissiveIntensity: 0.45,
-        roughness: 0.82,
-        metalness: 0.15,
+        color: 0x6b5686,
+        map: rockTex.map,
+        bumpMap: rockTex.bumpMap,
+        bumpScale: 0.14,
+        emissive: 0x6d28d9,
+        emissiveMap: rockTex.emissiveMap,
+        emissiveIntensity: 0.95,
+        roughness: 0.86,
+        metalness: 0.18,
+      })
+    );
+    const oreMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xf5d0fe,
+        emissive: 0xc026d3,
+        emissiveIntensity: 1.55,
+        roughness: 0.18,
+        metalness: 0.35,
       })
     );
     for (let i = 0; i < 10; i++) {
       const g = new THREE.Group();
-      const rock = new THREE.Mesh(rockGeo, rockMat);
-      g.add(rock);
+      g.add(new THREE.Mesh(rockGeo, rockMat), new THREE.Mesh(oreGeo, oreMat));
       const warn = new THREE.Mesh(warnRingGeo, warnVioletMat);
-      warn.position.z = 2.0;
+      warn.position.z = 2.1;
       g.add(warn);
       g.visible = false;
       this.group.add(g);
-      this.asteroidPool.push(this.makeItem('asteroids', g, 1.45, warn));
+      this.asteroidPool.push(this.makeItem('asteroids', g, 1.55, warn));
     }
 
-    // 2. Falling Ice (Cryo Prism)
-    const iceGeo = this.trackGeo(new THREE.ConeGeometry(1.15, 4.4, 6));
+    // 2. Falling Ice (Cryo Prism) — multi-shard glacial stalactite cluster with frozen core
+    const iceClusterGeo = this.trackGeo(
+      mergeNormalizedGeometries([
+        { geometry: new THREE.ConeGeometry(1.05, 4.6, 6), matrix: makeM(0, -0.1, 0, Math.PI, 0, 0) },
+        { geometry: new THREE.ConeGeometry(0.48, 2.8, 5), matrix: makeM(0.68, 0.55, 0.32, Math.PI + 0.08, 0.4, -0.12) },
+        { geometry: new THREE.ConeGeometry(0.42, 2.45, 5), matrix: makeM(-0.62, 0.72, -0.25, Math.PI - 0.06, 0.2, 0.14) },
+        { geometry: new THREE.ConeGeometry(0.35, 1.9, 5), matrix: makeM(0.18, 0.95, -0.64, Math.PI + 0.1, 0.8, 0.06) },
+        { geometry: new THREE.DodecahedronGeometry(1.12, 0), matrix: makeM(0, 2.05, 0, 0.2, 0.6, 0.1, 1.15, 0.55, 1.05) },
+      ])
+    );
+    const iceCoreGeo = this.trackGeo(new THREE.OctahedronGeometry(0.62, 0));
     const iceMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0x9eeeff,
+        color: 0xcffafe,
+        map: iceTex.map,
+        bumpMap: iceTex.bumpMap,
+        bumpScale: 0.09,
         emissive: 0x0ea5e9,
-        emissiveIntensity: 0.55,
-        roughness: 0.15,
-        metalness: 0.3,
+        emissiveMap: iceTex.emissiveMap,
+        emissiveIntensity: 0.65,
+        roughness: 0.12,
+        metalness: 0.28,
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.9,
       })
+    );
+    const iceCoreMat = this.trackMat(
+      new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.88 })
     );
     for (let i = 0; i < 9; i++) {
       const g = new THREE.Group();
-      const shard = new THREE.Mesh(iceGeo, iceMat);
-      shard.rotation.x = Math.PI; // point downward
-      g.add(shard);
+      const core = new THREE.Mesh(iceCoreGeo, iceCoreMat);
+      core.scale.set(0.75, 1.9, 0.75);
+      core.position.y = 0.55;
+      g.add(new THREE.Mesh(iceClusterGeo, iceMat), core);
       const warn = new THREE.Mesh(warnRingGeo, warnCyanMat);
       warn.rotation.x = Math.PI / 2;
-      warn.position.y = -3.8;
+      warn.position.y = -3.9;
       g.add(warn);
       g.visible = false;
       this.group.add(g);
-      this.icePool.push(this.makeItem('falling_ice', g, 1.4, warn));
+      this.icePool.push(this.makeItem('falling_ice', g, 1.45, warn));
     }
 
-    // 3. Lava Eruptions (Crimson Magma)
-    const lavaGeo = this.trackGeo(new THREE.CylinderGeometry(0.95, 1.55, 8.6, 8));
+    // 3. Lava Eruptions (Crimson Magma) — basalt fissure vent + magma plume + molten crown
+    const lavaColumnGeo = this.trackGeo(
+      mergeNormalizedGeometries([
+        { geometry: new THREE.CylinderGeometry(0.88, 1.42, 8.6, 10) },
+        { geometry: new THREE.CylinderGeometry(1.15, 0.92, 0.95, 10), matrix: makeM(0, 4.35, 0) },
+        { geometry: new THREE.DodecahedronGeometry(0.55, 0), matrix: makeM(0.85, 4.55, 0.25, 0.3, 0.6, 0.1) },
+        { geometry: new THREE.DodecahedronGeometry(0.45, 0), matrix: makeM(-0.78, 4.7, -0.3, 0.7, 0.2, 0.4) },
+      ])
+    );
+    const basaltVentGeo = this.trackGeo(
+      mergeNormalizedGeometries([
+        { geometry: new THREE.CylinderGeometry(1.55, 2.2, 1.4, 8), matrix: makeM(0, -4.0, 0) },
+        { geometry: new THREE.TorusGeometry(1.38, 0.24, 6, 10), matrix: makeM(0, -3.25, 0, Math.PI / 2, 0, 0) },
+      ])
+    );
     const lavaMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xff6b2b,
-        emissive: 0xff2e00,
-        emissiveIntensity: 1.15,
-        roughness: 0.35,
-        metalness: 0.1,
+        color: 0x3b170f,
+        map: magmaTex.map,
+        bumpMap: magmaTex.bumpMap,
+        bumpScale: 0.14,
+        emissive: 0xff4500,
+        emissiveMap: magmaTex.emissiveMap,
+        emissiveIntensity: 1.85,
+        roughness: 0.42,
+        metalness: 0.12,
+      })
+    );
+    const basaltMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x261d1b,
+        bumpMap: rockTex.bumpMap,
+        bumpScale: 0.12,
+        emissive: 0x7c1d05,
+        emissiveIntensity: 0.45,
+        roughness: 0.92,
+        metalness: 0.15,
       })
     );
     for (let i = 0; i < 8; i++) {
       const g = new THREE.Group();
-      const plume = new THREE.Mesh(lavaGeo, lavaMat);
-      g.add(plume);
+      g.add(new THREE.Mesh(lavaColumnGeo, lavaMat), new THREE.Mesh(basaltVentGeo, basaltMat));
       const warn = new THREE.Mesh(warnRingGeo, warnRedMat);
       warn.rotation.x = Math.PI / 2;
-      warn.position.y = 4.6;
+      warn.position.y = 4.95;
       g.add(warn);
       g.visible = false;
       this.group.add(g);
-      this.lavaPool.push(this.makeItem('lava_eruption', g, 1.5, warn));
+      this.lavaPool.push(this.makeItem('lava_eruption', g, 1.55, warn));
     }
 
-    // 4. Closing Blast Gates (Cobalt Tunnel) — paired slabs leaving a guaranteed safe gap
-    const gateSlabGeo = this.trackGeo(new THREE.BoxGeometry(16, 11.5, 1.4));
-    const gateMat = this.trackMat(
+    // 4. Closing Blast Gates (Cobalt Tunnel) — heavy industrial breakable bulkhead walls
+    // Build a single detailed left-side slab (inner edge at x = +8.0); mirror rotation.y = PI for right slab
+    const makeGateSlab = (isRight: boolean) => {
+      const sideSign = isRight ? -1 : 1;
+      const armorGeo = this.trackGeo(
+        mergeNormalizedGeometries([
+          // Main thick reinforced bulkhead core
+          { geometry: new THREE.BoxGeometry(15.6, 11.4, 1.35), matrix: makeM(isRight ? 0.2 : -0.2, 0, 0) },
+          // Projecting horizontal blast ribs (front & back)
+          { geometry: new THREE.BoxGeometry(15.4, 0.72, 1.88), matrix: makeM(isRight ? 0.15 : -0.15, 4.15, 0) },
+          { geometry: new THREE.BoxGeometry(15.4, 0.72, 1.88), matrix: makeM(isRight ? 0.15 : -0.15, 1.45, 0) },
+          { geometry: new THREE.BoxGeometry(15.4, 0.72, 1.88), matrix: makeM(isRight ? 0.15 : -0.15, -1.45, 0) },
+          { geometry: new THREE.BoxGeometry(15.4, 0.72, 1.88), matrix: makeM(isRight ? 0.15 : -0.15, -4.15, 0) },
+          // Top & bottom armored hydraulic track housings
+          { geometry: new THREE.BoxGeometry(16.0, 1.05, 2.25), matrix: makeM(0, 5.75, 0) },
+          { geometry: new THREE.BoxGeometry(16.0, 1.05, 2.25), matrix: makeM(0, -5.75, 0) },
+        ])
+      );
+      const steelParts: Array<{ geometry: THREE.BufferGeometry; matrix?: THREE.Matrix4 }> = [];
+      // Vertical reinforced structural I-beam buttresses
+      for (const bx of [-5.8, -1.8, 2.2, 6.2]) {
+        const px = isRight ? -bx : bx;
+        steelParts.push({ geometry: new THREE.BoxGeometry(0.68, 11.8, 2.05), matrix: makeM(px, 0, 0) });
+      }
+      // Heavy sloped hydraulic piston cylinders along top & bottom edges
+      for (const py of [-4.9, 0, 4.9]) {
+        steelParts.push({
+          geometry: new THREE.CylinderGeometry(0.32, 0.32, 10.5, 8),
+          matrix: makeM(isRight ? 3.2 : -3.2, py, 0.75, 0, 0, Math.PI / 2),
+        });
+      }
+      // Reinforced blast locking teeth on the closing inner edge
+      for (const ty of [-3.6, -1.2, 1.2, 3.6]) {
+        steelParts.push({
+          geometry: new THREE.BoxGeometry(0.55, 0.95, 1.98),
+          matrix: makeM(sideSign * 7.85, ty, 0),
+        });
+      }
+      const steelGeo = this.trackGeo(mergeNormalizedGeometries(steelParts));
+      const bumperGeo = this.trackGeo(new THREE.BoxGeometry(0.78, 11.7, 2.02));
+      const beaconGeo = this.trackGeo(
+        mergeNormalizedGeometries([
+          { geometry: new THREE.BoxGeometry(0.18, 11.4, 2.1), matrix: makeM(sideSign * 7.98, 0, 0) },
+          { geometry: new THREE.BoxGeometry(0.55, 0.45, 2.18), matrix: makeM(sideSign * 7.55, 4.85, 0) },
+          { geometry: new THREE.BoxGeometry(0.55, 0.45, 2.18), matrix: makeM(sideSign * 7.55, -4.85, 0) },
+          { geometry: new THREE.BoxGeometry(14.5, 0.2, 1.98), matrix: makeM(isRight ? 0.4 : -0.4, 0, 0) },
+        ])
+      );
+      return { armorGeo, steelGeo, bumperGeo, beaconGeo };
+    };
+
+    const gateArmorMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0x1e3a5f,
+        color: 0x3b5878,
+        map: wallTex.map,
+        bumpMap: wallTex.bumpMap,
+        bumpScale: 0.14,
         emissive: 0x0ea5e9,
-        emissiveIntensity: 0.4,
-        metalness: 0.78,
-        roughness: 0.32,
+        emissiveMap: wallTex.emissiveMap,
+        emissiveIntensity: 0.85,
+        metalness: 0.72,
+        roughness: 0.36,
       })
     );
-    const gateTrimGeo = this.trackGeo(new THREE.BoxGeometry(0.28, 11.6, 1.55));
-    const gateTrimMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xfbbf24 }));
+    const gateSteelMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x1a2636,
+        metalness: 0.88,
+        roughness: 0.28,
+      })
+    );
+    const gateBumperMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0xfacc15,
+        map: stripeTex.map,
+        bumpMap: stripeTex.bumpMap,
+        bumpScale: 0.08,
+        emissive: 0xf59e0b,
+        emissiveMap: stripeTex.emissiveMap,
+        emissiveIntensity: 0.9,
+        metalness: 0.45,
+        roughness: 0.42,
+      })
+    );
+    const gateBeaconMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
+
+    const leftGeos = makeGateSlab(false);
+    const rightGeos = makeGateSlab(true);
     for (let i = 0; i < 4; i++) {
       const g = new THREE.Group();
-      const left = new THREE.Mesh(gateSlabGeo, gateMat);
-      const leftEdge = new THREE.Mesh(gateTrimGeo, gateTrimMat);
-      leftEdge.position.x = 8.0;
-      left.add(leftEdge);
-      const right = new THREE.Mesh(gateSlabGeo, gateMat);
-      const rightEdge = new THREE.Mesh(gateTrimGeo, gateTrimMat);
-      rightEdge.position.x = -8.0;
-      right.add(rightEdge);
+
+      const left = new THREE.Group();
+      const lBumper = new THREE.Mesh(leftGeos.bumperGeo, gateBumperMat);
+      lBumper.position.x = 7.62;
+      left.add(
+        new THREE.Mesh(leftGeos.armorGeo, gateArmorMat),
+        new THREE.Mesh(leftGeos.steelGeo, gateSteelMat),
+        lBumper,
+        new THREE.Mesh(leftGeos.beaconGeo, gateBeaconMat)
+      );
+
+      const right = new THREE.Group();
+      const rBumper = new THREE.Mesh(rightGeos.bumperGeo, gateBumperMat);
+      rBumper.position.x = -7.62;
+      right.add(
+        new THREE.Mesh(rightGeos.armorGeo, gateArmorMat),
+        new THREE.Mesh(rightGeos.steelGeo, gateSteelMat),
+        rBumper,
+        new THREE.Mesh(rightGeos.beaconGeo, gateBeaconMat)
+      );
+
       g.add(left, right);
       g.visible = false;
       this.group.add(g);
       const item = this.makeItem('closing_gates', g, 1.2);
       item.leftGate = left;
       item.rightGate = right;
+      item.leftBroken = false;
+      item.rightBroken = false;
       this.gatePool.push(item);
     }
 
-    // 5. Swinging Cranes (Hyperion Foundry) — overhead girder arm + wrecking claw
-    const armGeo = this.trackGeo(new THREE.BoxGeometry(1.1, 8.8, 1.1));
-    const armMat = this.trackMat(
+    // 5. Swinging Cranes (Hyperion Foundry) — overhead truss gantry + trolley + girder arm + demolition claw
+    const gantryGeo = this.trackGeo(
+      mergeNormalizedGeometries([
+        { geometry: new THREE.BoxGeometry(11.5, 0.9, 1.3), matrix: makeM(0, 8.15, 0) },
+        { geometry: new THREE.BoxGeometry(11.5, 0.4, 1.65), matrix: makeM(0, 7.6, 0) },
+        { geometry: new THREE.BoxGeometry(1.4, 1.35, 1.75), matrix: makeM(0, 7.35, 0) },
+        // End support columns framing overhead beam
+        { geometry: new THREE.BoxGeometry(0.9, 2.2, 1.5), matrix: makeM(-5.4, 8.4, 0) },
+        { geometry: new THREE.BoxGeometry(0.9, 2.2, 1.5), matrix: makeM(5.4, 8.4, 0) },
+      ])
+    );
+    const armGeo = this.trackGeo(
+      mergeNormalizedGeometries([
+        // Twin steel girder rails
+        { geometry: new THREE.BoxGeometry(0.28, 8.4, 0.78), matrix: makeM(-0.42, -4.2, 0) },
+        { geometry: new THREE.BoxGeometry(0.28, 8.4, 0.78), matrix: makeM(0.42, -4.2, 0) },
+        // Cross-brace truss bars
+        { geometry: new THREE.BoxGeometry(0.95, 0.2, 0.24), matrix: makeM(0, -1.2, 0, 0, 0, 0.45) },
+        { geometry: new THREE.BoxGeometry(0.95, 0.2, 0.24), matrix: makeM(0, -2.8, 0, 0, 0, -0.45) },
+        { geometry: new THREE.BoxGeometry(0.95, 0.2, 0.24), matrix: makeM(0, -4.4, 0, 0, 0, 0.45) },
+        { geometry: new THREE.BoxGeometry(0.95, 0.2, 0.24), matrix: makeM(0, -6.0, 0, 0, 0, -0.45) },
+        { geometry: new THREE.BoxGeometry(0.95, 0.2, 0.24), matrix: makeM(0, -7.4, 0, 0, 0, 0.45) },
+        // Heavy suspension collar
+        { geometry: new THREE.CylinderGeometry(0.65, 0.78, 0.7, 8), matrix: makeM(0, -8.1, 0) },
+      ])
+    );
+    const clawGeo = this.trackGeo(
+      mergeNormalizedGeometries([
+        // Heavy wrecking magnet head
+        { geometry: new THREE.CylinderGeometry(1.15, 1.38, 0.95, 8), matrix: makeM(0, -8.85, 0) },
+        // 4 curved demolition claw prongs
+        { geometry: new THREE.BoxGeometry(0.32, 1.15, 0.36), matrix: makeM(1.1, -9.55, 0, 0, 0, -0.32) },
+        { geometry: new THREE.BoxGeometry(0.32, 1.15, 0.36), matrix: makeM(-1.1, -9.55, 0, 0, 0, 0.32) },
+        { geometry: new THREE.BoxGeometry(0.36, 1.15, 0.32), matrix: makeM(0, -9.55, 1.1, 0.32, 0, 0) },
+        { geometry: new THREE.BoxGeometry(0.36, 1.15, 0.32), matrix: makeM(0, -9.55, -1.1, -0.32, 0, 0) },
+      ])
+    );
+    const craneStripeMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xd97706,
+        color: 0xf59e0b,
+        map: stripeTex.map,
+        bumpMap: stripeTex.bumpMap,
+        bumpScale: 0.08,
         emissive: 0x92400e,
-        emissiveIntensity: 0.55,
-        metalness: 0.65,
-        roughness: 0.4,
+        emissiveMap: stripeTex.emissiveMap,
+        emissiveIntensity: 0.65,
+        metalness: 0.62,
+        roughness: 0.42,
       })
     );
-    const clawGeo = this.trackGeo(new THREE.OctahedronGeometry(1.45, 0));
     const clawMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xfbbf24,
+        color: 0x334155,
         emissive: 0xf59e0b,
-        emissiveIntensity: 0.9,
-        metalness: 0.5,
-        roughness: 0.3,
+        emissiveIntensity: 0.35,
+        metalness: 0.85,
+        roughness: 0.28,
       })
     );
+    const clawCoreMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xfbbf24 }));
+    const clawCoreGeo = this.trackGeo(new THREE.CylinderGeometry(0.75, 0.75, 0.28, 12));
     for (let i = 0; i < 4; i++) {
       const g = new THREE.Group();
+      g.add(new THREE.Mesh(gantryGeo, craneStripeMat));
       const pivot = new THREE.Group();
       pivot.position.set(0, 7.6, 0);
-      const arm = new THREE.Mesh(armGeo, armMat);
-      arm.position.set(0, -4.4, 0);
-      const claw = new THREE.Mesh(clawGeo, clawMat);
-      claw.position.set(0, -8.8, 0);
-      pivot.add(arm, claw);
+      const coreGlow = new THREE.Mesh(clawCoreGeo, clawCoreMat);
+      coreGlow.position.set(0, -9.32, 0);
+      pivot.add(
+        new THREE.Mesh(armGeo, craneStripeMat),
+        new THREE.Mesh(clawGeo, clawMat),
+        coreGlow
+      );
       g.add(pivot);
       const warn = new THREE.Mesh(warnRingGeo, warnAmberMat);
       warn.position.set(0, -1.2, 1.5);
       g.add(warn);
       g.visible = false;
       this.group.add(g);
-      const item = this.makeItem('swinging_cranes', g, 1.65, warn);
+      const item = this.makeItem('swinging_cranes', g, 1.75, warn);
       item.cranePivot = pivot;
       this.cranePool.push(item);
     }
 
-    // 6. Meteor Shower (orange-gold streaking meteors)
-    const meteorGeo = this.trackGeo(new THREE.IcosahedronGeometry(0.95, 0));
+    // 6. Meteor Shower — jagged cratered meteor core + fiery trailing plasma tail
+    const meteorGeo = this.trackGeo(new THREE.DodecahedronGeometry(0.95, 1));
     const meteorMat = this.trackMat(
       new THREE.MeshStandardMaterial({
-        color: 0xfb923c,
+        color: 0x451a03,
+        map: magmaTex.map,
+        bumpMap: magmaTex.bumpMap,
+        bumpScale: 0.14,
         emissive: 0xff6b00,
-        emissiveIntensity: 1.2,
-        roughness: 0.5,
-        metalness: 0.2,
+        emissiveMap: magmaTex.emissiveMap,
+        emissiveIntensity: 1.9,
+        roughness: 0.55,
+        metalness: 0.15,
+      })
+    );
+    const tailGeo = this.trackGeo(new THREE.ConeGeometry(0.85, 4.8, 8));
+    const tailMat = this.trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xfb923c,
+        transparent: true,
+        opacity: 0.52,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
       })
     );
     for (let i = 0; i < 12; i++) {
       const g = new THREE.Group();
-      const m = new THREE.Mesh(meteorGeo, meteorMat);
-      m.scale.set(1, 0.9, 1.6);
-      g.add(m);
+      const rock = new THREE.Mesh(meteorGeo, meteorMat);
+      rock.scale.set(1.0, 0.88, 1.35);
+      const tail = new THREE.Mesh(tailGeo, tailMat);
+      tail.rotation.x = -Math.PI / 2;
+      tail.position.z = -2.85;
+      g.add(rock, tail);
       g.visible = false;
       this.group.add(g);
-      this.meteorPool.push(this.makeItem('meteor', g, 1.15));
+      this.meteorPool.push(this.makeItem('meteor', g, 1.2));
     }
 
-    // 7. Giant Cargo Ship (lateral crossing freighter with glowing containers)
+    // 7. Giant Cargo Ship — detailed orbital freighter with bridge tower, engine pods & corrugated containers
     {
       const g = new THREE.Group();
+      const hullGeo = this.trackGeo(
+        mergeNormalizedGeometries([
+          // Lower keel & main deck
+          { geometry: new THREE.BoxGeometry(16.2, 2.2, 3.8) },
+          { geometry: new THREE.BoxGeometry(14.8, 0.55, 4.2), matrix: makeM(0, 1.05, 0) },
+          // Chamfered armored bow & stern blocks
+          { geometry: new THREE.CylinderGeometry(1.6, 2.2, 3.4, 4), matrix: makeM(8.5, 0, 0, 0, Math.PI / 4, -Math.PI / 2) },
+          { geometry: new THREE.BoxGeometry(2.6, 3.8, 3.4), matrix: makeM(-7.4, 1.4, 0) },
+          // Twin side thruster nacelles
+          { geometry: new THREE.CylinderGeometry(0.95, 1.1, 4.6, 10), matrix: makeM(-8.6, 0.4, 2.3, 0, 0, Math.PI / 2) },
+          { geometry: new THREE.CylinderGeometry(0.95, 1.1, 4.6, 10), matrix: makeM(-8.6, 0.4, -2.3, 0, 0, Math.PI / 2) },
+          // Overhead container crane arches
+          { geometry: new THREE.BoxGeometry(0.42, 2.6, 4.4), matrix: makeM(-2.8, 2.1, 0) },
+          { geometry: new THREE.BoxGeometry(0.42, 2.6, 4.4), matrix: makeM(3.0, 2.1, 0) },
+          // Antenna mast
+          { geometry: new THREE.CylinderGeometry(0.08, 0.14, 2.4, 6), matrix: makeM(-7.4, 4.2, 0) },
+        ])
+      );
       const hullMat = this.trackMat(
         new THREE.MeshStandardMaterial({
-          color: 0x334155,
+          color: 0x3b485b,
+          map: wallTex.map,
+          bumpMap: wallTex.bumpMap,
+          bumpScale: 0.08,
           emissive: 0x0f172a,
           emissiveIntensity: 0.35,
-          metalness: 0.72,
-          roughness: 0.45,
+          metalness: 0.78,
+          roughness: 0.42,
         })
       );
-      const hull = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(15, 2.7, 3.6)), hullMat);
-      g.add(hull);
-      const podColors = [0xf59e0b, 0x38bdf8, 0xf97316, 0x22c55e];
-      const podGeo = this.trackGeo(new THREE.BoxGeometry(2.6, 1.35, 2.8));
-      for (let i = 0; i < 4; i++) {
+      g.add(new THREE.Mesh(hullGeo, hullMat));
+
+      // 6 corrugated color-coded cargo containers stacked in two tiers
+      const podColors = [0xf59e0b, 0x38bdf8, 0xf97316, 0x22c55e, 0xeab308, 0x06b6d4];
+      const podGeo = this.trackGeo(new THREE.BoxGeometry(2.55, 1.15, 2.95));
+      for (let i = 0; i < 6; i++) {
         const podMat = this.trackMat(
           new THREE.MeshStandardMaterial({
             color: podColors[i],
+            map: containerTex.map,
+            bumpMap: containerTex.bumpMap,
+            bumpScale: 0.1,
             emissive: podColors[i],
-            emissiveIntensity: 0.55,
-            roughness: 0.4,
-            metalness: 0.4,
+            emissiveIntensity: 0.28,
+            roughness: 0.48,
+            metalness: 0.38,
           })
         );
         const pod = new THREE.Mesh(podGeo, podMat);
-        pod.position.set(-4.8 + i * 3.2, 1.85, 0);
+        const col = i % 4;
+        const row = Math.floor(i / 4);
+        pod.position.set(-4.3 + col * 2.95, 1.75 + row * 1.22, 0);
         g.add(pod);
       }
+
+      const beaconGeo = this.trackGeo(
+        mergeNormalizedGeometries([
+          { geometry: new THREE.BoxGeometry(0.45, 0.42, 4.1), matrix: makeM(9.2, 0.15, 0) },
+          { geometry: new THREE.BoxGeometry(0.35, 0.45, 3.0), matrix: makeM(-6.15, 2.6, 0) }, // bridge windows
+          { geometry: new THREE.CylinderGeometry(0.75, 0.95, 0.9, 10), matrix: makeM(-10.8, 0.4, 2.3, 0, 0, Math.PI / 2) },
+          { geometry: new THREE.CylinderGeometry(0.75, 0.95, 0.9, 10), matrix: makeM(-10.8, 0.4, -2.3, 0, 0, Math.PI / 2) },
+        ])
+      );
       const beaconMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0xfbbf24 }));
-      const beaconL = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.6, 0.4, 3.8)), beaconMat);
-      beaconL.position.set(-7.5, 0, 0);
-      const beaconR = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.6, 0.4, 3.8)), beaconMat);
-      beaconR.position.set(7.5, 0, 0);
-      g.add(beaconL, beaconR);
+      g.add(new THREE.Mesh(beaconGeo, beaconMat));
       g.visible = false;
       this.group.add(g);
-      this.cargoItem = this.makeItem('cargo', g, 2.4);
+      this.cargoItem = this.makeItem('cargo', g, 2.6);
     }
 
-    // 8. Damaged Friendly Rescue Ship (cyan-white beacon cruiser)
+    // 8. Damaged Friendly Rescue Ship — detailed corvette with wings, dish & pulsing rescue beacon
     {
       const g = new THREE.Group();
+      const bodyGeo = this.trackGeo(
+        mergeNormalizedGeometries([
+          { geometry: new THREE.ConeGeometry(1.05, 4.0, 6), matrix: makeM(0, 0, 0, -Math.PI / 2, 0, 0) },
+          { geometry: new THREE.BoxGeometry(1.9, 0.65, 2.6), matrix: makeM(0, 0, 0.7) },
+          { geometry: new THREE.BoxGeometry(4.8, 0.16, 1.35), matrix: makeM(0, -0.05, 0.65) },
+          { geometry: new THREE.BoxGeometry(0.32, 0.85, 1.05), matrix: makeM(-2.35, 0.35, 0.85, 0, 0, 0.25) },
+          { geometry: new THREE.BoxGeometry(0.32, 0.85, 1.05), matrix: makeM(2.35, 0.35, 0.85, 0, 0, -0.25) },
+          { geometry: new THREE.CylinderGeometry(0.45, 0.55, 1.8, 8), matrix: makeM(0.95, -0.22, 1.1, Math.PI / 2, 0, 0) },
+          { geometry: new THREE.CylinderGeometry(0.45, 0.55, 1.8, 8), matrix: makeM(-0.95, -0.22, 1.1, Math.PI / 2, 0, 0) },
+          { geometry: new THREE.CylinderGeometry(0.48, 0.12, 0.25, 10), matrix: makeM(0, 0.62, 0.35, 0.35, 0, 0) },
+        ])
+      );
       const bodyMat = this.trackMat(
         new THREE.MeshStandardMaterial({
           color: 0xe0f2fe,
-          emissive: 0x38bdf8,
-          emissiveIntensity: 0.95,
-          roughness: 0.25,
-          metalness: 0.55,
+          emissive: 0x0ea5e9,
+          emissiveIntensity: 0.9,
+          roughness: 0.28,
+          metalness: 0.58,
         })
       );
-      const body = new THREE.Mesh(this.trackGeo(new THREE.ConeGeometry(1.1, 3.6, 5)), bodyMat);
-      body.rotation.x = -Math.PI / 2;
-      g.add(body);
-      const wing = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(4.2, 0.16, 1.2)), bodyMat);
-      wing.position.z = 0.4;
-      g.add(wing);
-      const auraGeo = this.trackGeo(new THREE.TorusGeometry(3.2, 0.08, 6, 28));
+      const canopyMat = this.trackMat(new THREE.MeshBasicMaterial({ color: 0x67e8f9 }));
+      const canopy = new THREE.Mesh(this.trackGeo(new THREE.BoxGeometry(0.75, 0.36, 1.15)), canopyMat);
+      canopy.position.set(0, 0.38, -0.35);
+      const auraGeo = this.trackGeo(new THREE.TorusGeometry(3.35, 0.1, 8, 32));
       const auraMat = this.trackMat(
-        new THREE.MeshBasicMaterial({ color: 0x2dd4bf, transparent: true, opacity: 0.8 })
+        new THREE.MeshBasicMaterial({ color: 0x2dd4bf, transparent: true, opacity: 0.85 })
       );
       const aura = new THREE.Mesh(auraGeo, auraMat);
-      g.add(aura);
+      g.add(new THREE.Mesh(bodyGeo, bodyMat), canopy, aura);
       g.visible = false;
       this.group.add(g);
       this.rescueItem = this.makeItem('rescue', g, 3.6, aura);
     }
 
-    // 9. Bonus Ring Run (golden torus gates)
-    const ringGeo = this.trackGeo(new THREE.TorusGeometry(2.85, 0.2, 8, 28));
-    const ringMat = this.trackMat(
-      new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.92 })
+    // 9. Bonus Ring Run — cyber-racing gate with segmented armor collar & 4 emitter fins
+    const ringArmorGeo = this.trackGeo(
+      mergeNormalizedGeometries([
+        { geometry: new THREE.TorusGeometry(3.15, 0.24, 8, 28) },
+        { geometry: new THREE.BoxGeometry(0.55, 1.1, 0.55), matrix: makeM(0, 3.35, 0) },
+        { geometry: new THREE.BoxGeometry(0.55, 1.1, 0.55), matrix: makeM(0, -3.35, 0) },
+        { geometry: new THREE.BoxGeometry(1.1, 0.55, 0.55), matrix: makeM(3.35, 0, 0) },
+        { geometry: new THREE.BoxGeometry(1.1, 0.55, 0.55), matrix: makeM(-3.35, 0, 0) },
+      ])
     );
-    const ringInnerGeo = this.trackGeo(new THREE.TorusGeometry(2.35, 0.06, 6, 24));
+    const ringArmorMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x334155,
+        emissive: 0xd97706,
+        emissiveIntensity: 0.55,
+        metalness: 0.82,
+        roughness: 0.32,
+      })
+    );
+    const ringInnerGeo = this.trackGeo(new THREE.TorusGeometry(2.65, 0.14, 8, 28));
     const ringInnerMat = this.trackMat(
-      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.65 })
+      new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.94 })
     );
     for (let i = 0; i < 6; i++) {
       const g = new THREE.Group();
-      g.add(new THREE.Mesh(ringGeo, ringMat), new THREE.Mesh(ringInnerGeo, ringInnerMat));
+      g.add(new THREE.Mesh(ringArmorGeo, ringArmorMat), new THREE.Mesh(ringInnerGeo, ringInnerMat));
       g.visible = false;
       this.group.add(g);
-      this.ringPool.push(this.makeItem('ring', g, 3.1));
+      this.ringPool.push(this.makeItem('ring', g, 3.25));
     }
 
-    // 10. Power-Up Orbs (reusable pool across all 4 types)
-    const puCoreGeo = this.trackGeo(new THREE.OctahedronGeometry(0.75, 0));
-    const puRingGeo = this.trackGeo(new THREE.TorusGeometry(1.15, 0.07, 6, 20));
+    // 10. Power-Up Orbs — faceted crystal core inside dual gyroscopic containment rings
+    const puCoreGeo = this.trackGeo(new THREE.OctahedronGeometry(0.76, 0));
+    const puRingGeo = this.trackGeo(
+      mergeNormalizedGeometries([
+        { geometry: new THREE.TorusGeometry(1.18, 0.075, 6, 20) },
+        { geometry: new THREE.TorusGeometry(1.02, 0.06, 6, 20), matrix: makeM(0, 0, 0, Math.PI / 2, 0, 0) },
+      ])
+    );
     for (let i = 0; i < 8; i++) {
       const g = new THREE.Group();
       const coreMat = this.trackMat(
         new THREE.MeshStandardMaterial({
           color: 0xffffff,
           emissive: 0x38bdf8,
-          emissiveIntensity: 1.5,
+          emissiveIntensity: 1.55,
           roughness: 0.15,
           metalness: 0.4,
         })
@@ -463,6 +801,40 @@ export class HazardsAndEventsSystem {
         y: 0,
         z: -80,
         age: 0,
+      });
+    }
+
+    // 11. Pre-allocated shattering wall debris chunk pool (zero allocations on wall break!)
+    const chunkGeo = this.trackGeo(new THREE.BoxGeometry(0.85, 0.55, 0.65));
+    const chunkMat = this.trackMat(
+      new THREE.MeshStandardMaterial({
+        color: 0x4b6a8a,
+        map: wallTex.map,
+        emissive: 0x38bdf8,
+        emissiveIntensity: 0.45,
+        metalness: 0.72,
+        roughness: 0.35,
+      })
+    );
+    for (let i = 0; i < 32; i++) {
+      const m = new THREE.Mesh(chunkGeo, chunkMat);
+      m.visible = false;
+      this.group.add(m);
+      this.debrisPool.push({
+        active: false,
+        mesh: m,
+        x: 0,
+        y: 0,
+        z: 0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        rx: 0,
+        ry: 0,
+        rz: 0,
+        life: 0,
+        maxLife: 1.0,
+        baseScale: 1,
       });
     }
   }
@@ -559,6 +931,16 @@ export class HazardsAndEventsSystem {
       p.active = false;
       p.mesh.visible = false;
     }
+    for (const d of this.debrisPool) {
+      d.active = false;
+      d.mesh.visible = false;
+    }
+    for (const gate of this.gatePool) {
+      gate.leftBroken = false;
+      gate.rightBroken = false;
+      if (gate.leftGate) gate.leftGate.visible = true;
+      if (gate.rightGate) gate.rightGate.visible = true;
+    }
   }
 
   public spawnPowerUp(x: number, y: number, z: number, kind?: PowerUpKind): void {
@@ -638,6 +1020,7 @@ export class HazardsAndEventsSystem {
     this.updateCranes(dt, realDt, playerX, playerY, playerZ, invincible);
     this.updatePool(this.meteorPool, dt, realDt, playerX, playerY, playerZ, invincible, 16);
     this.updateCargo(dt, realDt, playerX, playerY, playerZ, invincible);
+    this.updateDebris(realDt);
     this.updateRescue(realDt, playerX, playerY, playerZ, isAuthoritative);
     this.updateRings(dt, realDt, playerX, playerY, playerZ, isAuthoritative);
     this.updatePowerUps(realDt, playerX, playerY, playerZ, magnetRange, isAuthoritative);
@@ -846,6 +1229,10 @@ export class HazardsAndEventsSystem {
         slot.warnTimer = 0.7;
         slot.hitPlayer = false;
         slot.nearMissed = false;
+        slot.leftBroken = false;
+        slot.rightBroken = false;
+        if (slot.leftGate) slot.leftGate.visible = true;
+        if (slot.rightGate) slot.rightGate.visible = true;
         slot.mesh.position.set(0, slot.y, slot.z);
         slot.mesh.visible = true;
       }
@@ -968,6 +1355,53 @@ export class HazardsAndEventsSystem {
     }
   }
 
+  private spawnWallBreakDebris(x: number, y: number, z: number, dirSign: number): void {
+    let spawned = 0;
+    for (const d of this.debrisPool) {
+      if (d.active) continue;
+      d.active = true;
+      d.x = x + (Math.random() - 0.5) * 3.8;
+      d.y = y + (Math.random() - 0.5) * 4.2;
+      d.z = z + (Math.random() - 0.5) * 1.1;
+      d.vx = dirSign * (4 + Math.random() * 12) + (Math.random() - 0.5) * 8;
+      d.vy = -2 + Math.random() * 11;
+      d.vz = 14 + Math.random() * 24;
+      d.rx = (Math.random() - 0.5) * 11;
+      d.ry = (Math.random() - 0.5) * 11;
+      d.rz = (Math.random() - 0.5) * 11;
+      d.maxLife = 0.75 + Math.random() * 0.55;
+      d.life = d.maxLife;
+      d.baseScale = 0.65 + Math.random() * 1.15;
+      d.mesh.position.set(d.x, d.y, d.z);
+      d.mesh.scale.setScalar(d.baseScale);
+      d.mesh.visible = true;
+      spawned++;
+      if (spawned >= 15) break;
+    }
+  }
+
+  private updateDebris(dt: number): void {
+    for (const d of this.debrisPool) {
+      if (!d.active) continue;
+      d.life -= dt;
+      if (d.life <= 0) {
+        d.active = false;
+        d.mesh.visible = false;
+        continue;
+      }
+      d.vy -= 14 * dt;
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.z += d.vz * dt;
+      d.mesh.position.set(d.x, d.y, d.z);
+      d.mesh.rotation.x += d.rx * dt;
+      d.mesh.rotation.y += d.ry * dt;
+      d.mesh.rotation.z += d.rz * dt;
+      const frac = Math.max(0.01, d.life / d.maxLife);
+      d.mesh.scale.setScalar(d.baseScale * frac);
+    }
+  }
+
   private updateGates(
     dt: number,
     realDt: number,
@@ -989,18 +1423,35 @@ export class HazardsAndEventsSystem {
       if (g.leftGate && g.rightGate) {
         g.leftGate.position.x = g.gapX - currentHalfGap - 8.0;
         g.rightGate.position.x = g.gapX + currentHalfGap + 8.0;
+        g.leftGate.visible = !g.leftBroken;
+        g.rightGate.visible = !g.rightBroken;
       }
 
-      if (!g.hitPlayer && Math.abs(g.z - pz) < 1.8) {
-        const distFromGap = Math.abs(px - g.gapX);
-        if (distFromGap > currentHalfGap - 0.6) {
+      if (Math.abs(g.z - pz) < 2.35) {
+        const hitLeft = !g.leftBroken && px < g.gapX - (currentHalfGap - 0.55);
+        const hitRight = !g.rightBroken && px > g.gapX + (currentHalfGap - 0.55);
+        if (hitLeft || hitRight) {
+          if (hitLeft) {
+            g.leftBroken = true;
+            if (g.leftGate) g.leftGate.visible = false;
+            this.spawnWallBreakDebris(px, py, g.z, -1);
+          } else {
+            g.rightBroken = true;
+            if (g.rightGate) g.rightGate.visible = false;
+            this.spawnWallBreakDebris(px, py, g.z, 1);
+          }
           g.hitPlayer = true;
           if (this.activeEvent) this.activeEvent.tookHit = true;
+          this.cb.onPlayExplosion(px, py, g.z, 0x38bdf8, 1.35);
+          this.cb.onPlayExplosion(px, py, g.z, 0xfbbf24, 1.0);
           if (!invincible) {
-            this.cb.onPlayerHit(22, px, py, true);
+            // Shattering a closing blast wall reduces shield AND guarantees direct hull/life damage!
+            this.cb.onPlayerHit(28, hitLeft ? px - 2.5 : px + 2.5, py, true, 18);
+            this.cb.onPickupText('WALL CRASH · -18 HULL');
+          } else {
+            this.cb.onPickupText('WALL BREACHED');
           }
-          this.cb.onPlayExplosion(px, py, pz, 0x38bdf8, 1.0);
-        } else if (!g.nearMissed && distFromGap > currentHalfGap - 2.3) {
+        } else if (!g.hitPlayer && !g.nearMissed && Math.abs(px - g.gapX) > currentHalfGap - 2.2) {
           g.nearMissed = true;
           this.cb.onNearMiss(px, py);
         }
@@ -1240,6 +1691,10 @@ export class HazardsAndEventsSystem {
           phase: Number(h.phase.toFixed(2)),
           warnTimer: Number(h.warnTimer.toFixed(2)),
           scale: h.scale,
+          brokenMask:
+            h.kind === 'closing_gates'
+              ? (h.leftBroken ? 1 : 0) | (h.rightBroken ? 2 : 0)
+              : undefined,
         });
       }
     };
@@ -1403,6 +1858,12 @@ export class HazardsAndEventsSystem {
         slot.mesh.scale.setScalar(slot.scale);
         slot.mesh.position.set(h.x, h.y, h.z);
         slot.mesh.visible = true;
+        if (h.kind === 'closing_gates') {
+          slot.leftBroken = Boolean((h.brokenMask ?? 0) & 1);
+          slot.rightBroken = Boolean((h.brokenMask ?? 0) & 2);
+          if (slot.leftGate) slot.leftGate.visible = !slot.leftBroken;
+          if (slot.rightGate) slot.rightGate.visible = !slot.rightBroken;
+        }
       }
 
       for (const [k, pool] of Object.entries(byPool)) {

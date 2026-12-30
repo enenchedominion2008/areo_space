@@ -559,13 +559,16 @@ export class SpaceShooterEngine {
         this.showBanner(text, duration, priority);
       },
       onPickupText: (text) => this.showPickup(text),
-      onPlayerHit: (damage, sourceX, sourceY, heavy) => {
-        if (this.invincibleTimer > 0 || this.invulnTimer > 0 || this.afterburnerActiveTimer > 0) return;
+      onPlayerHit: (damage, sourceX, sourceY, heavy, pierceHullDamage) => {
+        if (this.invincibleTimer > 0 || this.afterburnerActiveTimer > 0) return;
+        // Solid wall crashes bypass tiny brief laser invulnerability so they always feel impactful
+        if (!pierceHullDamage && this.invulnTimer > 0) return;
         this.damagePlayer(damage, {
           isHeavy: heavy,
           invulnDuration: heavy ? 0.42 : 0.25,
           sourceX,
           sourceY,
+          pierceHullDamage,
         });
       },
       onNearMiss: () => {
@@ -3156,7 +3159,7 @@ export class SpaceShooterEngine {
       this.shipY,
       this.shipZ,
       this.magnetTimer > 0 ? 11.5 : 3.2,
-      this.invincibleTimer > 0 || this.invulnTimer > 0 || this.afterburnerActiveTimer > 0
+      this.invincibleTimer > 0 || this.afterburnerActiveTimer > 0
     );
     this.updateFragments(dt);
 
@@ -5152,6 +5155,7 @@ export class SpaceShooterEngine {
       invulnDuration?: number;
       sourceX?: number;
       sourceY?: number;
+      pierceHullDamage?: number;
     }
   ): void {
     if (this.invincibleTimer > 0) return;
@@ -5175,7 +5179,7 @@ export class SpaceShooterEngine {
       }
     }
 
-    // Shields absorb enemy attacks completely until depleted; only overflow/unshielded hits damage health hull
+    // Shields absorb enemy attacks completely until depleted; solid wall crashes also deal guaranteed hull/life damage
     const hadShield = this.shield > 0;
     let hullDamaged = false;
 
@@ -5189,6 +5193,11 @@ export class SpaceShooterEngine {
       }
     } else {
       this.health = Math.max(0, this.health - amount);
+      hullDamaged = true;
+    }
+
+    if (opts?.pierceHullDamage && opts.pierceHullDamage > 0) {
+      this.health = Math.max(0, this.health - opts.pierceHullDamage);
       hullDamaged = true;
     }
 

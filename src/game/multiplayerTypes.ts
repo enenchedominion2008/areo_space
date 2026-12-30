@@ -111,6 +111,7 @@ export interface CoopHazardItemSync {
   warnTimer?: number;
   active?: boolean;
   scale?: number;
+  brokenMask?: number;
 }
 
 export interface CoopEventSync {
