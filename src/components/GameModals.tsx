@@ -64,6 +64,7 @@ import type {
 import { usePWAInstall } from '../hooks/usePWAInstall';
 import { useDeviceInfo } from '../hooks/useDeviceInfo';
 import { JetPreviewCanvas } from './JetPreviewCanvas';
+import { PauseScreen } from './PauseScreen';
 
 const PilotRankBadge: React.FC<{ rank: PilotRankSpec; full?: boolean }> = ({ rank, full = false }) => (
   <span
@@ -1432,18 +1433,11 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 <option value="" className="bg-[#06101b] text-slate-300">
                   Pick Arena...
                 </option>
-                {LEVELS.filter((_, i) => i % 2 === 0).map((cfg) => {
-                  const isUpgraded =
-                    cfg.arena === 'emerald_trench' ||
-                    cfg.arena === 'neon_megacity' ||
-                    cfg.arena === 'cobalt_tunnel';
-                  return (
-                    <option key={cfg.level} value={cfg.level} className="bg-[#06101b] text-slate-100">
-                      L{cfg.level} · {ARENA_THEMES[cfg.arena].name}
-                      {isUpgraded ? ' [NEW]' : ''}
-                    </option>
-                  );
-                })}
+                {LEVELS.filter((_, i) => i % 2 === 0).map((cfg) => (
+                  <option key={cfg.level} value={cfg.level} className="bg-[#06101b] text-slate-100">
+                    L{cfg.level} · {ARENA_THEMES[cfg.arena].name}
+                  </option>
+                ))}
               </select>
             </label>
           </div>
@@ -1529,135 +1523,22 @@ export const GameModals: React.FC<GameModalsProps> = ({
     );
   }
 
-  // Pause Modal
+  // Pause Screen
   if (phase === 'paused') {
     if (suppressPauseModal) return null;
-    const isCoopMatch = Boolean(hud.coop?.active);
     return (
-      <div className="end-screen-overlay fixed inset-0 z-20 flex items-center justify-center p-4 bg-[#02060d]/78 font-mono">
-        <div className="pause-screen-card w-full max-w-md max-h-[calc(100vh-1rem)] overflow-y-auto bg-[#06101b] border border-emerald-400/50 p-6 rounded-sm shadow-[0_0_35px_rgba(0,255,136,0.18)] space-y-5">
-          <div className="text-center">
-            <div className="end-screen-subtitle text-xs tracking-[0.25em] text-emerald-300 uppercase">
-              {isCoopMatch ? `2P Co-Op Live · Room ${hud.coop?.roomCode}` : 'Mission Paused'}
-            </div>
-            <h2 className="end-screen-title mt-1 text-2xl font-bold text-white tracking-wider">
-              LEVEL {hud.wave}/{hud.totalLevels} · {(isCoopMatch ? hud.coop?.teamScore ?? hud.score : hud.score).toLocaleString()} PTS
-            </h2>
-            {isCoopMatch && (
-              <p className="mt-1 text-[11px] text-sky-300/90">
-                Arena simulation remains live while your wingmate is flying.
-              </p>
-            )}
-          </div>
-
-          <div className="end-screen-actions space-y-2.5">
-            <button
-              type="button"
-              onClick={onResumeGame}
-              className="w-full py-2.5 bg-emerald-500 hover:bg-emerald-400 text-[#020806] font-extrabold text-xs tracking-[0.2em] uppercase rounded-sm flex items-center justify-center gap-2"
-            >
-              <Play className="w-4 h-4 fill-current" />
-              <span>{isCoopMatch ? 'Resume Controls' : 'Resume Flight'}</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onOpenTutorials}
-              className="w-full py-2.5 bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/70 text-sky-100 font-bold text-xs tracking-[0.18em] uppercase rounded-sm flex items-center justify-center gap-2"
-            >
-              <BookOpen className="w-4 h-4 text-sky-300" />
-              <span>Tutorials</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onToggleGraphicsQuality}
-              className={`w-full py-2.5 bg-[#040a12] border font-semibold text-xs tracking-[0.18em] uppercase rounded-sm flex items-center justify-center gap-2 ${
-                graphicsQuality === 'high'
-                  ? 'border-emerald-400/60 text-emerald-200 hover:border-emerald-300'
-                  : graphicsQuality === 'auto'
-                  ? 'border-sky-400/60 text-sky-200 hover:border-sky-300'
-                  : graphicsQuality === 'medium'
-                  ? 'border-amber-400/60 text-amber-200 hover:border-amber-300'
-                  : 'border-slate-600 text-slate-300 hover:border-slate-400'
-              }`}
-            >
-              <SlidersHorizontal
-                className={`w-4 h-4 ${
-                  graphicsQuality === 'high'
-                    ? 'text-emerald-300'
-                    : graphicsQuality === 'auto'
-                    ? 'text-sky-300'
-                    : graphicsQuality === 'medium'
-                    ? 'text-amber-300'
-                    : 'text-slate-400'
-                }`}
-              />
-              <span>Graphics: {formatGraphicsQualityLabel(graphicsQuality)}</span>
-            </button>
-
-            {!isCoopMatch && (
-              <label className="w-full py-2 px-3 bg-[#040a12] border border-amber-400/50 text-amber-200 text-xs font-semibold tracking-[0.12em] uppercase rounded-sm flex items-center justify-between gap-2">
-                <span className="text-amber-300/90 shrink-0">Temp Level:</span>
-                <select
-                  aria-label="Temporary level selector"
-                  value={hud.wave % 2 === 0 ? hud.wave - 1 : hud.wave}
-                  onChange={(e) => {
-                    const lvl = Number(e.target.value);
-                    if (lvl >= 1 && lvl <= LEVELS.length) onStartNewGame(lvl);
-                  }}
-                  className="bg-[#06101b] text-amber-100 text-[11px] font-semibold uppercase px-2 py-1 border border-amber-400/30 rounded-sm focus:outline-none cursor-pointer flex-1 min-w-0"
-                >
-                  {LEVELS.filter((_, i) => i % 2 === 0).map((cfg) => {
-                    const isUpgraded =
-                      cfg.arena === 'emerald_trench' ||
-                      cfg.arena === 'neon_megacity' ||
-                      cfg.arena === 'cobalt_tunnel';
-                    return (
-                      <option key={cfg.level} value={cfg.level} className="bg-[#06101b] text-slate-100">
-                        L{cfg.level} · {ARENA_THEMES[cfg.arena].name}
-                        {isUpgraded ? ' [NEW]' : ''}
-                      </option>
-                    );
-                  })}
-                </select>
-              </label>
-            )}
-
-            {!isCoopMatch && (
-              <>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => onSaveToSlot('autosave')}
-                  className="w-full py-2.5 bg-fuchsia-500/20 hover:bg-fuchsia-500/35 border border-fuchsia-400 text-fuchsia-100 font-bold text-xs tracking-[0.18em] uppercase rounded-sm flex items-center justify-center gap-2"
-                >
-                  <Save className="w-4 h-4" />
-                  <span>{busy ? 'Saving to Python...' : 'Save Checkpoint (Python DB)'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('slots')}
-                  className="w-full py-2.5 bg-[#040a12] hover:border-emerald-400 border border-slate-600 text-slate-200 font-semibold text-xs tracking-[0.18em] uppercase rounded-sm flex items-center justify-center gap-2"
-                >
-                  <FolderOpen className="w-4 h-4 text-emerald-300" />
-                  <span>Manage Save Slots</span>
-                </button>
-              </>
-            )}
-
-            <button
-              type="button"
-              onClick={onReturnToTitle}
-              className="w-full py-2.5 bg-[#040a12] hover:border-rose-400 border border-slate-700 text-slate-300 font-semibold text-xs tracking-[0.18em] uppercase rounded-sm flex items-center justify-center gap-2"
-            >
-              <Home className="w-4 h-4" />
-              <span>{isCoopMatch ? 'Leave 2P Match' : 'Abort to Title'}</span>
-            </button>
-          </div>
-        </div>
-      </div>
+      <PauseScreen
+        hud={hud}
+        busy={busy}
+        graphicsQuality={graphicsQuality}
+        onResumeGame={onResumeGame}
+        onSaveToSlot={onSaveToSlot}
+        onOpenSaveSlots={() => setActiveTab('slots')}
+        onOpenTutorials={onOpenTutorials}
+        onToggleGraphicsQuality={onToggleGraphicsQuality}
+        onReturnToTitle={onReturnToTitle}
+        onStartNewGame={onStartNewGame}
+      />
     );
   }
 

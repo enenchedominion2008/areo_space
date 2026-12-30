@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { createExtendedLivingArenas, type ExtendedLivingArena } from './envLivingExtended';
 import { mergeNormalizedGeometries } from './geometryMerge';
 import type { ResolvedGraphicsQuality } from './graphics';
 import type { ArenaThemeId } from './types';
@@ -189,10 +190,9 @@ function createBillboardTexture(variant: number): THREE.CanvasTexture {
 }
 
 /**
- * Instanced living environment details for Emerald Trench, Neon Megacity, and Cobalt Tunnel.
- * Background clutter (far towers, billboards, flying traffic, wall turbines, cargo drones)
- * is strictly High-only so Low and Medium shed both draw calls and visual noise while keeping
- * enemies crisp and readable.
+ * Instanced living environment details for all 15 arenas.
+ * Background clutter is strictly High-only so Low and Medium shed both draw calls
+ * and visual noise while keeping enemies crisp and readable.
  */
 export class LivingEnvironmentSet {
   public readonly group = new THREE.Group();
@@ -256,12 +256,19 @@ export class LivingEnvironmentSet {
   private cobaltMistMesh!: THREE.InstancedMesh;
   private cobaltMistMat!: THREE.MeshBasicMaterial;
 
+  private extendedArenas: ExtendedLivingArena[] = [];
+
   constructor(scene: THREE.Scene, initialQuality: ResolvedGraphicsQuality = 'medium') {
     this.scene = scene;
     this.quality = initialQuality;
     this.buildEmeraldTrench();
     this.buildNeonMegacity();
     this.buildCobaltTunnel();
+
+    this.extendedArenas = createExtendedLivingArenas();
+    for (const arena of this.extendedArenas) {
+      this.arenaGroups[arena.id] = arena.group;
+    }
 
     (Object.keys(this.arenaGroups) as ArenaThemeId[]).forEach((id) => {
       const g = this.arenaGroups[id]!;
@@ -313,6 +320,10 @@ export class LivingEnvironmentSet {
       this.cobaltSparkMesh.visible = !isLow;
       this.cobaltMistMesh.visible = !isLow;
       this.cobaltBeaconIM.visible = !isLow;
+    }
+
+    for (const arena of this.extendedArenas) {
+      arena.setQuality(q);
     }
 
     // Fixed active light count: cobaltSparkFlash attached ONLY on High
@@ -1171,11 +1182,24 @@ export class LivingEnvironmentSet {
       this.cobaltSparkFlashVal = 0;
       this.cobaltSparkFlash.intensity = 0;
     }
+
+    // ─── Update Extended Living Arenas (12 remaining themes) ─────────────────
+    if (!isLow) {
+      for (const arena of this.extendedArenas) {
+        const a = this.arenaAlphas[arena.id] ?? 0;
+        if (a > 0.01) {
+          arena.update(dt, scrollSpeed, a, this.elapsed, camQ);
+        }
+      }
+    }
   }
 
   public dispose(): void {
     if (this.cobaltSparkFlash?.parent) {
       this.cobaltSparkFlash.parent.remove(this.cobaltSparkFlash);
+    }
+    for (const arena of this.extendedArenas) {
+      arena.dispose();
     }
     this.geometries.forEach((g) => g.dispose());
     this.materials.forEach((m) => m.dispose());
