@@ -234,53 +234,49 @@ export const PauseScreen: React.FC<PauseScreenProps> = ({
         onClick={triggerResume}
       />
 
-      {/* Responsive layout shell: stacked on portrait phone, side-by-side on md+ & landscape */}
-      <div className="pause-console-shell relative z-10 h-[100dvh] w-full flex flex-col md:flex-row md:items-stretch justify-between overflow-y-auto md:overflow-hidden">
+      {/* Responsive layout shell: single column on portrait phone, two columns on md+ and phone landscape */}
+      <div className="pause-console-shell pause-scroll relative z-10 h-[100dvh] w-full flex flex-col md:flex-row md:items-stretch justify-between overflow-y-auto md:overflow-hidden">
         {/* LEFT: Slide-in console action rail */}
         <aside
           ref={panelRef}
-          className="pause-console-panel relative order-2 md:order-1 w-full md:w-[370px] lg:w-[410px] shrink-0 bg-[#040c16]/90 border-t md:border-t-0 md:border-r border-emerald-400/25 flex flex-col md:h-full md:overflow-y-auto px-5 py-4 md:px-7 md:py-7 lg:px-8 lg:py-9"
-          style={{
-            paddingLeft: 'max(1.25rem, env(safe-area-inset-left))',
-            paddingBottom: 'max(1rem, env(safe-area-inset-bottom))',
-          }}
+          className="pause-console-panel pause-scroll relative order-2 md:order-1 w-full md:w-[370px] lg:w-[410px] shrink-0 flex-1 md:flex-none bg-[#040c16]/90 border-t md:border-t-0 md:border-r border-emerald-400/25 flex flex-col md:h-full md:overflow-y-auto"
         >
           {/* Accent edge bar */}
           <div
-            className="hidden md:block absolute left-0 top-0 bottom-0 w-[3px] bg-gradient-to-b from-emerald-400 via-emerald-400/60 to-transparent pointer-events-none"
+            className="pause-accent-bar hidden md:block absolute left-0 top-0 bottom-0 w-[3px] bg-gradient-to-b from-emerald-400 via-emerald-400/60 to-transparent pointer-events-none"
             aria-hidden="true"
           />
 
           {/* Header */}
-          <div className="pause-console-item mb-4 md:mb-6" style={staggerStyle(0)}>
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <span className="inline-flex items-center gap-[3px]" aria-hidden="true">
+          <div className="pause-console-item pause-header mb-2.5 md:mb-6" style={staggerStyle(0)}>
+            <div className="pause-header-row flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="inline-flex items-center gap-[3px] shrink-0" aria-hidden="true">
                   <span className="w-[3px] h-3.5 bg-emerald-400 rounded-[1px]" />
                   <span className="w-[3px] h-3.5 bg-emerald-400/65 rounded-[1px]" />
                 </span>
-                <span className="text-[11px] font-bold tracking-[0.28em] text-emerald-300 uppercase">
+                <span className="text-[10px] md:text-[11px] font-bold tracking-[0.24em] md:tracking-[0.28em] text-emerald-300 uppercase">
                   {isCoopMatch ? `2P Live · ${hud.coop?.roomCode}` : 'Paused'}
                 </span>
               </div>
-              <span className="hidden md:inline-flex items-center px-1.5 py-0.5 border border-slate-600/80 bg-slate-900/70 text-[9px] font-bold tracking-[0.14em] text-slate-300 rounded-[2px]">
+              <span className="pause-esc-hint hidden md:inline-flex items-center px-1.5 py-0.5 border border-slate-600/80 bg-slate-900/70 text-[9px] font-bold tracking-[0.14em] text-slate-300 rounded-[2px]">
                 ESC
               </span>
             </div>
 
-            <h2 className="mt-1.5 text-2xl md:text-[30px] font-extrabold tracking-[0.06em] text-white uppercase leading-none">
+            <h2 className="pause-title mt-1 md:mt-1.5 text-xl md:text-[30px] font-extrabold tracking-[0.06em] text-white uppercase leading-none">
               {isCoopMatch ? 'Control Hold' : 'Flight Hold'}
             </h2>
             {isCoopMatch && (
-              <p className="mt-1.5 text-[11px] text-sky-300/90 leading-snug">
+              <p className="mt-1 text-[10px] md:text-[11px] text-sky-300/90 leading-snug">
                 Arena stays live while your wingmate continues flying.
               </p>
             )}
           </div>
 
           {/* Primary Menu Buttons */}
-          <nav className="flex flex-col gap-2 md:gap-2.5" aria-label="Pause Menu Actions">
-            {/* Resume — large highlighted top button */}
+          <nav className="pause-nav flex flex-col gap-1.5 md:gap-2.5" aria-label="Pause Menu Actions">
+            {/* Resume — always full width, large highlighted top button */}
             <button
               ref={resumeBtnRef}
               type="button"
@@ -289,95 +285,97 @@ export const PauseScreen: React.FC<PauseScreenProps> = ({
                 ...staggerStyle(itemIndices.resume),
                 clipPath: 'polygon(0 0, calc(100% - 14px) 0, 100% 14px, 100% 100%, 0 100%)',
               }}
-              className="pause-console-item pause-btn-primary group w-full min-h-[50px] md:min-h-[58px] px-5 bg-emerald-400 hover:bg-emerald-300 active:bg-emerald-500 text-[#02100a] font-extrabold text-sm md:text-[15px] tracking-[0.2em] uppercase flex items-center justify-between transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#040c16]"
+              className="pause-console-item pause-btn-primary group w-full min-h-[46px] md:min-h-[58px] px-4 md:px-5 bg-emerald-400 hover:bg-emerald-300 active:bg-emerald-500 text-[#02100a] font-extrabold text-sm md:text-[15px] tracking-[0.18em] md:tracking-[0.2em] uppercase flex items-center justify-between transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[#040c16]"
             >
-              <span className="flex items-center gap-3">
+              <span className="flex items-center gap-2.5 md:gap-3">
                 <Play className="w-4 h-4 md:w-5 md:h-5 fill-current shrink-0" />
                 <span>{isCoopMatch ? 'Resume Controls' : 'Resume'}</span>
               </span>
-              <ChevronRight className="w-4 h-4 md:w-5 md:h-5 opacity-75 group-hover:translate-x-1 transition-transform" />
+              <ChevronRight className="w-4 h-4 md:w-5 md:h-5 opacity-75 group-hover:translate-x-1 transition-transform shrink-0" />
             </button>
 
-            {/* Save Checkpoint */}
-            {!isCoopMatch && (
+            {/* Secondary buttons — single column on portrait & desktop, 2-col grid on phone landscape */}
+            <div className="pause-secondary-grid flex flex-col gap-1.5 md:gap-2.5">
+              {/* Save Checkpoint */}
+              {!isCoopMatch && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => onSaveToSlot('autosave')}
+                  style={staggerStyle(itemIndices.save!)}
+                  className="pause-console-item pause-btn-rail group w-full min-h-[44px] md:min-h-[46px] px-3.5 md:px-4 bg-white/[0.04] hover:bg-emerald-400/12 active:bg-emerald-400/20 border border-slate-700/75 hover:border-emerald-400/60 text-slate-100 hover:text-white font-bold text-xs tracking-[0.14em] md:tracking-[0.18em] uppercase rounded-[2px] flex items-center justify-between gap-2 disabled:opacity-50 transition-colors cursor-pointer focus-visible:outline-none focus-visible:border-emerald-400 focus-visible:bg-emerald-400/15"
+                >
+                  <span className="flex items-center gap-2 md:gap-3 min-w-0">
+                    <Save className="w-4 h-4 text-emerald-300/90 shrink-0" />
+                    <span className="leading-tight text-left">{busy ? 'Saving...' : 'Save Checkpoint'}</span>
+                  </span>
+                  <ChevronRight className="pause-btn-chevron w-3.5 h-3.5 text-slate-500 group-hover:text-emerald-300 group-hover:translate-x-0.5 transition-transform shrink-0" />
+                </button>
+              )}
+
+              {/* Save Slots */}
+              {!isCoopMatch && (
+                <button
+                  type="button"
+                  onClick={onOpenSaveSlots}
+                  style={staggerStyle(itemIndices.slots!)}
+                  className="pause-console-item pause-btn-rail group w-full min-h-[44px] md:min-h-[46px] px-3.5 md:px-4 bg-white/[0.04] hover:bg-emerald-400/12 active:bg-emerald-400/20 border border-slate-700/75 hover:border-emerald-400/60 text-slate-100 hover:text-white font-bold text-xs tracking-[0.14em] md:tracking-[0.18em] uppercase rounded-[2px] flex items-center justify-between gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:border-emerald-400 focus-visible:bg-emerald-400/15"
+                >
+                  <span className="flex items-center gap-2 md:gap-3 min-w-0">
+                    <FolderOpen className="w-4 h-4 text-sky-300/90 shrink-0" />
+                    <span className="leading-tight text-left">Save Slots</span>
+                  </span>
+                  <ChevronRight className="pause-btn-chevron w-3.5 h-3.5 text-slate-500 group-hover:text-emerald-300 group-hover:translate-x-0.5 transition-transform shrink-0" />
+                </button>
+              )}
+
+              {/* Tutorials */}
               <button
                 type="button"
-                disabled={busy}
-                onClick={() => onSaveToSlot('autosave')}
-                style={staggerStyle(itemIndices.save!)}
-                className="pause-console-item pause-btn-rail group w-full min-h-[44px] md:min-h-[46px] px-4 bg-white/[0.04] hover:bg-emerald-400/12 active:bg-emerald-400/20 border border-slate-700/75 hover:border-emerald-400/60 text-slate-100 hover:text-white font-bold text-xs tracking-[0.18em] uppercase rounded-[2px] flex items-center justify-between disabled:opacity-50 transition-colors cursor-pointer focus-visible:outline-none focus-visible:border-emerald-400 focus-visible:bg-emerald-400/15"
+                onClick={onOpenTutorials}
+                style={staggerStyle(itemIndices.tutorials)}
+                className="pause-console-item pause-btn-rail group w-full min-h-[44px] md:min-h-[46px] px-3.5 md:px-4 bg-white/[0.04] hover:bg-sky-400/12 active:bg-sky-400/20 border border-slate-700/75 hover:border-sky-400/60 text-slate-100 hover:text-white font-bold text-xs tracking-[0.14em] md:tracking-[0.18em] uppercase rounded-[2px] flex items-center justify-between gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:border-sky-400 focus-visible:bg-sky-400/15"
               >
-                <span className="flex items-center gap-3">
-                  <Save className="w-4 h-4 text-emerald-300/90 shrink-0" />
-                  <span>{busy ? 'Saving...' : 'Save Checkpoint'}</span>
+                <span className="flex items-center gap-2 md:gap-3 min-w-0">
+                  <BookOpen className="w-4 h-4 text-sky-300/90 shrink-0" />
+                  <span className="leading-tight text-left">Tutorials</span>
                 </span>
-                <ChevronRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-emerald-300 group-hover:translate-x-0.5 transition-transform" />
+                <ChevronRight className="pause-btn-chevron w-3.5 h-3.5 text-slate-500 group-hover:text-sky-300 group-hover:translate-x-0.5 transition-transform shrink-0" />
               </button>
-            )}
 
-            {/* Save Slots */}
-            {!isCoopMatch && (
+              {/* Graphics */}
               <button
                 type="button"
-                onClick={onOpenSaveSlots}
-                style={staggerStyle(itemIndices.slots!)}
-                className="pause-console-item pause-btn-rail group w-full min-h-[44px] md:min-h-[46px] px-4 bg-white/[0.04] hover:bg-emerald-400/12 active:bg-emerald-400/20 border border-slate-700/75 hover:border-emerald-400/60 text-slate-100 hover:text-white font-bold text-xs tracking-[0.18em] uppercase rounded-[2px] flex items-center justify-between transition-colors cursor-pointer focus-visible:outline-none focus-visible:border-emerald-400 focus-visible:bg-emerald-400/15"
+                onClick={onToggleGraphicsQuality}
+                style={staggerStyle(itemIndices.graphics)}
+                className="pause-console-item pause-btn-rail group w-full min-h-[44px] md:min-h-[46px] px-3.5 md:px-4 bg-white/[0.04] hover:bg-white/[0.08] active:bg-white/[0.12] border border-slate-700/75 hover:border-slate-500 text-slate-100 font-bold text-xs tracking-[0.14em] md:tracking-[0.18em] uppercase rounded-[2px] flex items-center justify-between gap-1.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:border-emerald-400 focus-visible:bg-white/[0.08]"
               >
-                <span className="flex items-center gap-3">
-                  <FolderOpen className="w-4 h-4 text-sky-300/90 shrink-0" />
-                  <span>Save Slots</span>
+                <span className="flex items-center gap-2 md:gap-3 min-w-0">
+                  <SlidersHorizontal className={`w-4 h-4 shrink-0 ${qualityAccent.text}`} />
+                  <span className="leading-tight text-left">Graphics</span>
                 </span>
-                <ChevronRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-emerald-300 group-hover:translate-x-0.5 transition-transform" />
+                <span
+                  className={`pause-gfx-badge px-1.5 md:px-2 py-0.5 text-[9px] md:text-[10px] font-extrabold tracking-[0.1em] md:tracking-[0.14em] border rounded-[2px] shrink-0 ${qualityAccent.text} ${qualityAccent.border} ${qualityAccent.bg}`}
+                >
+                  {formatGraphicsQualityLabel(graphicsQuality)}
+                </span>
               </button>
-            )}
-
-            {/* Tutorials */}
-            <button
-              type="button"
-              onClick={onOpenTutorials}
-              style={staggerStyle(itemIndices.tutorials)}
-              className="pause-console-item pause-btn-rail group w-full min-h-[44px] md:min-h-[46px] px-4 bg-white/[0.04] hover:bg-sky-400/12 active:bg-sky-400/20 border border-slate-700/75 hover:border-sky-400/60 text-slate-100 hover:text-white font-bold text-xs tracking-[0.18em] uppercase rounded-[2px] flex items-center justify-between transition-colors cursor-pointer focus-visible:outline-none focus-visible:border-sky-400 focus-visible:bg-sky-400/15"
-            >
-              <span className="flex items-center gap-3">
-                <BookOpen className="w-4 h-4 text-sky-300/90 shrink-0" />
-                <span>Tutorials</span>
-              </span>
-              <ChevronRight className="w-3.5 h-3.5 text-slate-500 group-hover:text-sky-300 group-hover:translate-x-0.5 transition-transform" />
-            </button>
-
-            {/* Graphics */}
-            <button
-              type="button"
-              onClick={onToggleGraphicsQuality}
-              style={staggerStyle(itemIndices.graphics)}
-              className="pause-console-item pause-btn-rail group w-full min-h-[44px] md:min-h-[46px] px-4 bg-white/[0.04] hover:bg-white/[0.08] active:bg-white/[0.12] border border-slate-700/75 hover:border-slate-500 text-slate-100 font-bold text-xs tracking-[0.18em] uppercase rounded-[2px] flex items-center justify-between transition-colors cursor-pointer focus-visible:outline-none focus-visible:border-emerald-400 focus-visible:bg-white/[0.08]"
-            >
-              <span className="flex items-center gap-3">
-                <SlidersHorizontal className={`w-4 h-4 shrink-0 ${qualityAccent.text}`} />
-                <span>Graphics</span>
-              </span>
-              <span
-                className={`px-2 py-0.5 text-[10px] font-extrabold tracking-[0.14em] border rounded-[2px] ${qualityAccent.text} ${qualityAccent.border} ${qualityAccent.bg}`}
-              >
-                {formatGraphicsQualityLabel(graphicsQuality)}
-              </span>
-            </button>
+            </div>
           </nav>
 
-          {/* Spacer on desktop pushes Testing & Abort cleanly to bottom */}
-          <div className="flex-1 min-h-[12px]" />
+          {/* Spacer pushes Testing & Abort to bottom when extra height is available */}
+          <div className="pause-spacer flex-1 min-h-[6px] md:min-h-[12px]" />
 
           {/* Small section marked for testing (temporary level selector) */}
           {!isCoopMatch && (
             <div
-              className="pause-console-item mt-3 mb-3 pt-2.5 px-3 pb-2.5 bg-amber-500/[0.05] border border-dashed border-amber-400/35 rounded-[2px]"
+              className="pause-console-item pause-testing-box mt-2 md:mt-3 mb-2 md:mb-3 px-2.5 py-1.5 md:px-3 md:py-2 bg-amber-500/[0.05] border border-dashed border-amber-400/35 rounded-[2px] flex items-center md:flex-col md:items-stretch gap-2 md:gap-1.5"
               style={staggerStyle(itemIndices.testing!)}
             >
-              <div className="flex items-center justify-between gap-2 mb-1.5">
-                <span className="text-[9px] font-bold tracking-[0.22em] text-amber-300/85 uppercase">
-                  Testing · Temp Level Select
-                </span>
-              </div>
+              <span className="text-[9px] font-bold tracking-[0.18em] md:tracking-[0.22em] text-amber-300/85 uppercase shrink-0 whitespace-nowrap">
+                <span className="pause-testing-short md:hidden">Testing</span>
+                <span className="pause-testing-long hidden md:inline">Testing · Temp Level Select</span>
+              </span>
               <select
                 aria-label="Temporary level selector for testing"
                 value={hud.wave % 2 === 0 ? hud.wave - 1 : hud.wave}
@@ -385,7 +383,7 @@ export const PauseScreen: React.FC<PauseScreenProps> = ({
                   const lvl = Number(e.target.value);
                   if (lvl >= 1 && lvl <= LEVELS.length) onStartNewGame(lvl);
                 }}
-                className="w-full bg-[#06101b] text-amber-100 text-[11px] font-semibold uppercase px-2.5 py-1.5 border border-amber-400/35 rounded-[2px] focus:outline-none focus:border-amber-300 cursor-pointer"
+                className="w-full min-w-0 min-h-[44px] md:min-h-[34px] bg-[#06101b] text-amber-100 text-[11px] font-semibold uppercase px-2 py-1 border border-amber-400/35 rounded-[2px] focus:outline-none focus:border-amber-300 cursor-pointer"
               >
                 {levelChoices.map((cfg) => (
                   <option key={cfg.level} value={cfg.level} className="bg-[#06101b] text-slate-100">
@@ -398,11 +396,11 @@ export const PauseScreen: React.FC<PauseScreenProps> = ({
 
           {/* Separated bottom Abort section with inline confirmation */}
           <div
-            className="pause-console-item pt-3 border-t border-slate-800/90"
+            className="pause-console-item pause-abort-wrap pt-2 md:pt-3 border-t border-slate-800/90"
             style={staggerStyle(itemIndices.abort)}
           >
             {confirmAbort ? (
-              <div className="pause-confirm-box p-3 bg-rose-950/45 border border-rose-400/60 rounded-[2px] space-y-2.5">
+              <div className="pause-confirm-box p-2.5 md:p-3 bg-rose-950/45 border border-rose-400/60 rounded-[2px] space-y-2">
                 <div className="flex items-start gap-2 text-rose-100">
                   <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
                   <div className="text-[11px] leading-snug">
@@ -421,14 +419,14 @@ export const PauseScreen: React.FC<PauseScreenProps> = ({
                     ref={cancelAbortRef}
                     type="button"
                     onClick={handleCancelAbort}
-                    className="min-h-[38px] px-3 bg-slate-900/90 hover:bg-slate-800 border border-slate-600 text-slate-100 font-bold text-[11px] tracking-[0.16em] uppercase rounded-[2px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:border-white"
+                    className="min-h-[44px] px-3 bg-slate-900/90 hover:bg-slate-800 border border-slate-600 text-slate-100 font-bold text-[11px] tracking-[0.16em] uppercase rounded-[2px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:border-white"
                   >
                     Cancel
                   </button>
                   <button
                     type="button"
                     onClick={onReturnToTitle}
-                    className="min-h-[38px] px-3 bg-rose-500 hover:bg-rose-400 active:bg-rose-600 text-[#120306] font-extrabold text-[11px] tracking-[0.16em] uppercase rounded-[2px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                    className="min-h-[44px] px-3 bg-rose-500 hover:bg-rose-400 active:bg-rose-600 text-[#120306] font-extrabold text-[11px] tracking-[0.16em] uppercase rounded-[2px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
                   >
                     {isCoopMatch ? 'Leave' : 'Abort'}
                   </button>
@@ -439,7 +437,7 @@ export const PauseScreen: React.FC<PauseScreenProps> = ({
                 ref={abortBtnRef}
                 type="button"
                 onClick={() => setConfirmAbort(true)}
-                className="w-full min-h-[42px] px-4 bg-transparent hover:bg-rose-500/12 active:bg-rose-500/20 border border-slate-700/80 hover:border-rose-400/70 text-slate-300 hover:text-rose-200 font-bold text-xs tracking-[0.18em] uppercase rounded-[2px] flex items-center justify-center gap-2.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:border-rose-400 focus-visible:text-rose-100"
+                className="pause-btn-abort w-full min-h-[44px] px-4 bg-transparent hover:bg-rose-500/12 active:bg-rose-500/20 border border-slate-700/80 hover:border-rose-400/70 text-slate-300 hover:text-rose-200 font-bold text-xs tracking-[0.16em] md:tracking-[0.18em] uppercase rounded-[2px] flex items-center justify-center gap-2.5 transition-colors cursor-pointer focus-visible:outline-none focus-visible:border-rose-400 focus-visible:text-rose-100"
               >
                 <Home className="w-4 h-4 shrink-0" />
                 <span>{isCoopMatch ? 'Leave 2P Match' : 'Abort to Title'}</span>
@@ -448,17 +446,13 @@ export const PauseScreen: React.FC<PauseScreenProps> = ({
           </div>
         </aside>
 
-        {/* RIGHT: Mission status card */}
+        {/* RIGHT: Mission status card (TOP compact full-width on portrait phone) */}
         <section
           aria-label="Mission Status"
-          className="pause-console-card-wrap order-1 md:order-2 flex-1 flex items-start md:items-center justify-center md:justify-end p-3 sm:p-5 md:p-8 lg:p-12 pointer-events-none"
-          style={{
-            paddingTop: 'max(0.75rem, env(safe-area-inset-top))',
-            paddingRight: 'max(0.75rem, env(safe-area-inset-right))',
-          }}
+          className="pause-console-card-wrap order-1 md:order-2 shrink-0 md:flex-1 md:min-w-0 flex items-start md:items-center justify-center md:justify-end pointer-events-none"
         >
           <div
-            className="pause-console-card w-full md:w-[340px] lg:w-[385px] bg-[#040c16]/80 border border-slate-600/55 p-3.5 sm:p-5 md:p-6 pointer-events-auto relative"
+            className="pause-console-card w-full md:w-[340px] lg:w-[385px] bg-[#040c16]/80 border border-slate-600/55 p-3 sm:p-4 md:p-6 pointer-events-auto relative"
             style={{
               clipPath: 'polygon(0 0, 100% 0, 100% calc(100% - 16px), calc(100% - 16px) 100%, 0 100%)',
             }}
@@ -473,13 +467,13 @@ export const PauseScreen: React.FC<PauseScreenProps> = ({
               aria-hidden="true"
             />
 
-            {/* Header: Mission + Level */}
-            <div className="flex items-start justify-between gap-3 pb-2.5 md:pb-3.5 border-b border-slate-700/70">
-              <div className="min-w-0">
-                <div className="text-[9px] md:text-[10px] font-bold tracking-[0.26em] text-emerald-300/90 uppercase">
+            {/* Header: Mission + wrapped Environment Name + Level */}
+            <div className="pause-card-head flex items-start justify-between gap-3 pb-2 md:pb-3.5 border-b border-slate-700/70">
+              <div className="min-w-0 flex-1">
+                <div className="text-[9px] md:text-[10px] font-bold tracking-[0.24em] md:tracking-[0.26em] text-emerald-300/90 uppercase">
                   Mission Card
                 </div>
-                <div className="mt-0.5 text-sm sm:text-base md:text-lg font-extrabold text-white uppercase tracking-[0.06em] truncate">
+                <div className="pause-env-name mt-0.5 text-[13px] sm:text-sm md:text-lg font-extrabold text-white uppercase tracking-[0.05em] leading-snug break-words">
                   {envName}
                 </div>
               </div>
@@ -492,23 +486,40 @@ export const PauseScreen: React.FC<PauseScreenProps> = ({
               </div>
             </div>
 
-            {/* Score */}
-            <div className="py-2.5 md:py-4 flex items-baseline justify-between gap-3 border-b border-slate-800/90">
-              <span className="text-[10px] font-bold tracking-[0.22em] text-slate-400 uppercase">
-                {isCoopMatch ? 'Team Score' : 'Score'}
-              </span>
-              <span className="text-xl sm:text-2xl md:text-3xl font-extrabold text-white tabular-nums tracking-wider leading-none">
-                {displayScore.toLocaleString()}
-              </span>
+            {/* Score (+ compact Weapon inline on portrait phone, separate row on md+ & landscape) */}
+            <div className="pause-card-score py-2 md:py-4 flex items-center justify-between gap-3 border-b border-slate-800/90">
+              <div>
+                <div className="text-[9px] md:text-[10px] font-bold tracking-[0.22em] text-slate-400 uppercase">
+                  {isCoopMatch ? 'Team Score' : 'Score'}
+                </div>
+                <div className="pause-score-val text-lg sm:text-xl md:text-3xl font-extrabold text-white tabular-nums tracking-wider leading-tight">
+                  {displayScore.toLocaleString()}
+                </div>
+              </div>
+
+              {/* Compact Weapon readout shown inline only on portrait phone */}
+              <div className="pause-weapon-inline md:hidden text-right min-w-0">
+                <div className="text-[9px] font-bold tracking-[0.2em] text-slate-400 uppercase">
+                  Weapon
+                </div>
+                <div className="flex items-center justify-end gap-1.5 mt-0.5">
+                  <span className="text-[11px] font-extrabold text-amber-200 uppercase tracking-[0.06em] break-words leading-tight">
+                    {weaponLabel}
+                  </span>
+                  <span className="inline-flex items-center px-1.5 py-0.5 bg-amber-400/12 border border-amber-400/45 text-amber-200 text-[9px] font-extrabold tracking-[0.1em] rounded-[2px] tabular-nums shrink-0">
+                    LV.{hud.laserLevel}
+                  </span>
+                </div>
+              </div>
             </div>
 
-            {/* Hull & Shield gauges — 2-col compact on mobile portrait, stacked on md+ */}
-            <div className="pt-2.5 md:pt-4 grid grid-cols-2 md:grid-cols-1 gap-3 md:gap-3.5">
+            {/* Hull & Shield gauges — 2-col compact on portrait phone, stacked on md+ & landscape */}
+            <div className="pause-card-bars pt-2 md:pt-4 grid grid-cols-2 md:grid-cols-1 gap-3 md:gap-3.5">
               {/* Hull */}
               <div>
-                <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-[0.16em] mb-1">
-                  <span className="flex items-center gap-1.5 text-slate-300">
-                    <Heart className={`w-3.5 h-3.5 ${hullTextClass}`} />
+                <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-[0.14em] md:tracking-[0.16em] mb-1">
+                  <span className="flex items-center gap-1 md:gap-1.5 text-slate-300">
+                    <Heart className={`w-3 h-3 md:w-3.5 md:h-3.5 shrink-0 ${hullTextClass}`} />
                     <span>Hull</span>
                   </span>
                   <span className={`tabular-nums ${hullTextClass}`}>
@@ -516,18 +527,15 @@ export const PauseScreen: React.FC<PauseScreenProps> = ({
                   </span>
                 </div>
                 <div className="h-2 w-full bg-slate-900/95 border border-slate-700/80 overflow-hidden">
-                  <div
-                    className={`h-full ${hullBarClass}`}
-                    style={{ width: `${healthPct}%` }}
-                  />
+                  <div className={`h-full ${hullBarClass}`} style={{ width: `${healthPct}%` }} />
                 </div>
               </div>
 
               {/* Shield */}
               <div>
-                <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-[0.16em] mb-1">
-                  <span className="flex items-center gap-1.5 text-slate-300">
-                    <Shield className="w-3.5 h-3.5 text-sky-300" />
+                <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-[0.14em] md:tracking-[0.16em] mb-1">
+                  <span className="flex items-center gap-1 md:gap-1.5 text-slate-300">
+                    <Shield className="w-3 h-3 md:w-3.5 md:h-3.5 text-sky-300 shrink-0" />
                     <span>Shield</span>
                   </span>
                   <span className="tabular-nums text-sky-200">
@@ -540,15 +548,15 @@ export const PauseScreen: React.FC<PauseScreenProps> = ({
               </div>
             </div>
 
-            {/* Current Weapon */}
-            <div className="mt-2.5 md:mt-4 pt-2.5 md:pt-3.5 border-t border-slate-800/90 flex items-center justify-between gap-2">
+            {/* Current Weapon — full row on desktop, tablet & phone landscape */}
+            <div className="pause-weapon-full hidden md:flex mt-3 md:mt-4 pt-2.5 md:pt-3.5 border-t border-slate-800/90 items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
                 <Crosshair className="w-4 h-4 text-amber-300 shrink-0" />
                 <div className="min-w-0">
                   <div className="text-[9px] font-bold tracking-[0.2em] text-slate-400 uppercase leading-none">
                     Weapon
                   </div>
-                  <div className="mt-0.5 text-xs md:text-sm font-extrabold text-amber-200 uppercase tracking-[0.1em] truncate">
+                  <div className="mt-0.5 text-xs md:text-sm font-extrabold text-amber-200 uppercase tracking-[0.08em] break-words leading-snug">
                     {weaponLabel}
                   </div>
                 </div>
@@ -557,7 +565,7 @@ export const PauseScreen: React.FC<PauseScreenProps> = ({
                 <span className="inline-flex items-center px-2 py-0.5 bg-amber-400/12 border border-amber-400/45 text-amber-200 text-[10px] font-extrabold tracking-[0.14em] rounded-[2px] tabular-nums">
                   LV.{hud.laserLevel}
                 </span>
-                <div className="hidden sm:block mt-0.5 text-[9px] text-slate-400 tracking-[0.16em] uppercase">
+                <div className="mt-0.5 text-[9px] text-slate-400 tracking-[0.16em] uppercase">
                   {jetName}
                 </div>
               </div>

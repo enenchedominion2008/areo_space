@@ -145,32 +145,229 @@ body,
   .end-screen-stats {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
+}
 
+/* Safe-area spacing for pause screen (portrait default) */
+.pause-console-card-wrap {
+  padding-top: max(0.5rem, env(safe-area-inset-top));
+  padding-right: max(0.625rem, env(safe-area-inset-right));
+  padding-bottom: max(0.375rem, env(safe-area-inset-bottom));
+  padding-left: max(0.625rem, env(safe-area-inset-left));
+}
+
+.pause-console-panel {
+  padding-top: 0.625rem;
+  padding-right: max(0.875rem, env(safe-area-inset-right));
+  padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
+  padding-left: max(0.875rem, env(safe-area-inset-left));
+}
+
+/* Desktop & tablet safe-area spacing */
+@media (min-width: 768px) {
+  .pause-console-panel {
+    padding-top: max(1.75rem, env(safe-area-inset-top));
+    padding-right: 1.75rem;
+    padding-bottom: max(1.75rem, env(safe-area-inset-bottom));
+    padding-left: max(1.75rem, env(safe-area-inset-left));
+  }
+
+  .pause-console-card-wrap {
+    padding-top: max(2rem, env(safe-area-inset-top));
+    padding-right: max(2rem, env(safe-area-inset-right));
+    padding-bottom: max(2rem, env(safe-area-inset-bottom));
+    padding-left: 2rem;
+  }
+}
+
+/* Compact phone/short landscape (covers 800x360 and 750x490) */
+@media (orientation: landscape) and (max-height: 520px) and (max-width: 960px) {
   .pause-console-shell {
     flex-direction: row;
+    align-items: stretch;
     overflow: hidden;
   }
 
   .pause-console-panel {
     order: 1;
-    width: 320px;
+    flex: 0 0 auto;
+    width: clamp(370px, 56vw, 445px);
     height: 100%;
     overflow-y: auto;
     border-top: 0;
     border-right: 1px solid rgba(52, 211, 153, 0.25);
-    padding: 10px 14px;
+    padding-top: max(0.5rem, env(safe-area-inset-top));
+    padding-right: 0.75rem;
+    padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+    padding-left: max(0.875rem, env(safe-area-inset-left));
+  }
+
+  .pause-accent-bar {
+    display: block;
+  }
+
+  .pause-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.45rem;
+  }
+
+  .pause-title {
+    margin-top: 0;
+    font-size: 1rem;
+    letter-spacing: 0.08em;
+  }
+
+  .pause-nav {
+    gap: 0.375rem;
+  }
+
+  .pause-btn-primary {
+    min-height: 44px;
+    padding-left: 0.875rem;
+    padding-right: 0.875rem;
+    font-size: 0.78rem;
+  }
+
+  .pause-secondary-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.375rem;
+  }
+
+  .pause-btn-rail {
+    min-height: 44px;
+    padding-left: 0.625rem;
+    padding-right: 0.625rem;
+    font-size: 10.5px;
+    letter-spacing: 0.08em;
+  }
+
+  .pause-btn-chevron {
+    display: none;
+  }
+
+  .pause-gfx-badge {
+    font-size: 8.5px;
+    padding: 1px 4px;
+  }
+
+  .pause-spacer {
+    min-height: 4px;
+  }
+
+  .pause-testing-box {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: 0.375rem;
+    margin-bottom: 0.375rem;
+    padding: 0.25rem 0.5rem;
+  }
+
+  .pause-testing-short {
+    display: inline;
+  }
+
+  .pause-testing-long {
+    display: none;
+  }
+
+  .pause-testing-box select {
+    min-height: 44px;
+    font-size: 10.5px;
+  }
+
+  .pause-confirm-box {
+    padding: 0.5rem;
+  }
+
+  .pause-abort-wrap {
+    padding-top: 0.375rem;
+  }
+
+  .pause-btn-abort {
+    min-height: 44px;
+    font-size: 11px;
   }
 
   .pause-console-card-wrap {
     order: 2;
+    flex: 1 1 0%;
+    min-width: 0;
     align-items: center;
     justify-content: flex-end;
-    padding: 10px 14px;
+    padding-top: max(0.5rem, env(safe-area-inset-top));
+    padding-right: max(0.75rem, env(safe-area-inset-right));
+    padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+    padding-left: 0.625rem;
   }
 
   .pause-console-card {
-    max-width: 280px;
-    padding: 12px 14px;
+    width: 100%;
+    max-width: 315px;
+    padding: 0.75rem 0.875rem;
+  }
+
+  .pause-card-head {
+    padding-bottom: 0.45rem;
+  }
+
+  .pause-env-name {
+    font-size: 13px;
+  }
+
+  .pause-card-score {
+    padding-top: 0.45rem;
+    padding-bottom: 0.45rem;
+  }
+
+  .pause-score-val {
+    font-size: 1.25rem;
+  }
+
+  .pause-weapon-inline {
+    display: none;
+  }
+
+  .pause-card-bars {
+    grid-template-columns: 1fr;
+    gap: 0.5rem;
+    padding-top: 0.5rem;
+  }
+
+  .pause-weapon-full {
+    display: flex;
+    margin-top: 0.5rem;
+    padding-top: 0.5rem;
+  }
+}
+
+/* Thin dark scrollbar only when scrolling is needed */
+.pause-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(52, 211, 153, 0.35) rgba(4, 12, 22, 0.65);
+}
+
+.pause-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.pause-scroll::-webkit-scrollbar-track {
+  background: rgba(4, 12, 22, 0.65);
+}
+
+.pause-scroll::-webkit-scrollbar-thumb {
+  background: rgba(52, 211, 153, 0.38);
+  border-radius: 3px;
+}
+
+/* Hide ESC keycap hint on touch devices */
+@media (hover: none), (pointer: coarse) {
+  .pause-esc-hint {
+    display: none !important;
   }
 }
 
@@ -281,3 +478,4 @@ body,
     animation: none !important;
   }
 }
+
