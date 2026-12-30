@@ -87,6 +87,41 @@ MOD_COSTS = {
     "reactive_plating": 280,
     "fragment_magnet": 180,
 }
+VALID_BADGES = {
+    "first_clear",
+    "dodge_master",
+    "hazard_survivor",
+    "ring_ace",
+    "savior",
+    "blackout_hunter",
+    "cargo_dodger",
+    "ambush_breaker",
+    "mission_triple",
+    "power_collector",
+    "enemy_scholar",
+    "sector_veteran",
+}
+
+
+def merge_player_badges(cur: sqlite3.Cursor, player_id: str, incoming) -> None:
+    if not isinstance(incoming, list) or not incoming:
+        return
+    clean = [str(b) for b in incoming if isinstance(b, str) and b in VALID_BADGES]
+    if not clean:
+        return
+    cur.execute("SELECT unlocked_badges_json FROM pilot_profile WHERE player_id = ?", (player_id,))
+    row = cur.fetchone()
+    try:
+        existing = json.loads(row["unlocked_badges_json"]) if row and row["unlocked_badges_json"] else []
+        if not isinstance(existing, list):
+            existing = []
+    except Exception:
+        existing = []
+    merged = sorted({b for b in existing if isinstance(b, str) and b in VALID_BADGES}.union(clean))
+    cur.execute(
+        "UPDATE pilot_profile SET unlocked_badges_json = ? WHERE player_id = ?",
+        (json.dumps(merged), player_id),
+    )
 
 
 class BadRequestError(Exception):
@@ -438,6 +473,7 @@ def init_db() -> None:
             )
             ensure_column(cur, "high_scores", "selected_jet", "TEXT NOT NULL DEFAULT 'vanguard'")
             ensure_column(cur, "high_scores", "player_id", "TEXT NOT NULL DEFAULT ''")
+            ensure_column(cur, "pilot_profile", "unlocked_badges_json", "TEXT NOT NULL DEFAULT '[]'")
 
             cur.execute("CREATE INDEX IF NOT EXISTS idx_save_slots_player ON save_slots(player_id)")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_high_scores_rank ON high_scores(score DESC, wave DESC)")
@@ -474,6 +510,7 @@ def fetch_full_state(player_id: str) -> dict:
                 """
                 SELECT rowid AS id, pilot_name, selected_jet, selected_skin, selected_trail,
                        unlocked_skins_json, unlocked_trails_json, unlocked_mods_json, equipped_mods_json,
+                       unlocked_badges_json,
                        high_score, best_wave, total_kills, total_runs, credits,
                        hull_upgrade, shield_upgrade, laser_upgrade, updated_at
                 FROM pilot_profile
@@ -498,6 +535,7 @@ def fetch_full_state(player_id: str) -> dict:
                 profile["unlocked_trails"] = parse_list("unlocked_trails_json", ["jet_default"])
                 profile["unlocked_mods"] = parse_list("unlocked_mods_json", [])
                 profile["equipped_mods"] = parse_list("equipped_mods_json", [])
+                profile["unlocked_badges"] = parse_list("unlocked_badges_json", [])
                 profile.setdefault("selected_skin", "factory")
                 profile.setdefault("selected_trail", "jet_default")
 
@@ -739,6 +777,12 @@ class SaveStateHandler(BaseHTTPRequestHandler):
                             """,
                             (pilot_name, selected_jet, score, wave, now, player_id),
                         )
+                        try:
+                            payload_obj = json.loads(payload_json)
+                            if isinstance(payload_obj, dict):
+                                merge_player_badges(cur, player_id, payload_obj.get("unlockedBadges"))
+                        except Exception:
+                            pass
                         conn.commit()
                     finally:
                         conn.close()
@@ -810,6 +854,7 @@ class SaveStateHandler(BaseHTTPRequestHandler):
                                 "DELETE FROM save_slots WHERE player_id = ? AND slot_id = 'autosave'",
                                 (player_id,),
                             )
+                        merge_player_badges(cur, player_id, body.get("unlocked_badges"))
                         conn.commit()
                     finally:
                         conn.close()

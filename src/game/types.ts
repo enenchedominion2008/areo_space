@@ -27,7 +27,25 @@ export type ArenaThemeId =
   | 'obsidian_citadel'
   | 'zenith_omega';
 
-export type EnemyKind = 'scout' | 'gunship' | 'bomber' | 'dreadnought' | 'golden_drone';
+import type {
+  ActiveEventHud,
+  ActivePowerUpHud,
+  BadgeId,
+  LevelMission,
+} from './packDefs';
+
+export type EnemyKind =
+  | 'scout'
+  | 'gunship'
+  | 'bomber'
+  | 'dreadnought'
+  | 'golden_drone'
+  | 'kamikaze'
+  | 'shielded'
+  | 'sniper'
+  | 'mine_layer'
+  | 'splitter'
+  | 'split_mini';
 
 export type PilotRankId = 'cadet' | 'wingman' | 'ace' | 'vanguard' | 'legend' | 'sovereign';
 
@@ -960,6 +978,11 @@ export interface HudSnapshot {
   equippedMods: CyberModId[];
   radarBlips: RadarBlip[];
   coop?: CoopHudState | null;
+  activeEvent?: ActiveEventHud | null;
+  activePowerUps?: ActivePowerUpHud[];
+  levelMissions?: LevelMission[];
+  unlockedBadges?: BadgeId[];
+  blackoutActive?: boolean;
 }
 
 export interface GameCheckpointPayload {
@@ -985,6 +1008,8 @@ export interface GameCheckpointPayload {
   shipY: number;
   waveProgress: number;
   waveTotal: number;
+  unlockedBadges?: BadgeId[];
+  specialKillsSeen?: EnemyKind[];
 }
 
 export interface PilotProfile {
@@ -1005,6 +1030,7 @@ export interface PilotProfile {
   hull_upgrade: number;
   shield_upgrade: number;
   laser_upgrade: number;
+  unlocked_badges?: BadgeId[];
   updated_at: string;
 }
 

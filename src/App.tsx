@@ -94,6 +94,11 @@ const INITIAL_HUD: HudSnapshot = {
   wingmanTimeLeft: 0,
   equippedMods: [],
   radarBlips: [],
+  activeEvent: null,
+  activePowerUps: [],
+  levelMissions: [],
+  unlockedBadges: [],
+  blackoutActive: false,
 };
 
 function detectTouchDevice(): boolean {
@@ -296,6 +301,7 @@ export default function App() {
             maxMultiplier: summary.maxMultiplier,
             accuracy: summary.accuracy,
             clearAutosave: true,
+            unlockedBadges: summary.unlockedBadges,
           })
             .then((res) => {
               backendStateRef.current = res.state;

@@ -43,9 +43,32 @@ export interface EnemyRig {
   baseMaterials: THREE.Material[];
   coreMesh: THREE.Mesh;
   telegraphHalo: THREE.Mesh;
+  shieldBubble?: THREE.Mesh;
   baseEmissives: THREE.Color[];
   baseEmissiveIntensities: number[];
   baseScale: number;
+}
+
+let SHARED_ENEMY_SHIELD_GEO: THREE.SphereGeometry | null = null;
+let SHARED_ENEMY_SHIELD_MAT: THREE.MeshBasicMaterial | null = null;
+function getEnemyShieldBubble(): THREE.Mesh {
+  if (!SHARED_ENEMY_SHIELD_GEO) {
+    SHARED_ENEMY_SHIELD_GEO = new THREE.SphereGeometry(2.15, 16, 12);
+    SHARED_ENEMY_SHIELD_GEO.userData.shared = true;
+  }
+  if (!SHARED_ENEMY_SHIELD_MAT) {
+    SHARED_ENEMY_SHIELD_MAT = new THREE.MeshBasicMaterial({
+      color: 0x38bdf8,
+      transparent: true,
+      opacity: 0.28,
+      wireframe: false,
+      depthWrite: false,
+    });
+    SHARED_ENEMY_SHIELD_MAT.userData.shared = true;
+  }
+  const mesh = new THREE.Mesh(SHARED_ENEMY_SHIELD_GEO, SHARED_ENEMY_SHIELD_MAT);
+  mesh.name = 'enemy_shield_bubble';
+  return mesh;
 }
 
 const ENEMY_HIT_FLASH_MAT = new THREE.MeshStandardMaterial({
@@ -1435,6 +1458,18 @@ export function createEnemyModel(kind: EnemyKind, levelSeed = 1): EnemyRig {
       ? 1.18
       : kind === 'scout'
       ? 1.28
+      : kind === 'kamikaze'
+      ? 1.18
+      : kind === 'split_mini'
+      ? 0.92
+      : kind === 'shielded'
+      ? 1.22
+      : kind === 'sniper'
+      ? 1.2
+      : kind === 'mine_layer'
+      ? 1.25
+      : kind === 'splitter'
+      ? 1.22
       : kind === 'bomber'
       ? 1.24
       : kind === 'gunship'
@@ -1443,17 +1478,198 @@ export function createEnemyModel(kind: EnemyKind, levelSeed = 1): EnemyRig {
 
   const cacheKey =
     kind === 'dreadnought' ? (levelSeed >= 13 ? 'dreadnought_elite' : 'dreadnought') : kind;
-  const cached = ENEMY_TEMPLATE_CACHE.get(cacheKey);
-  if (cached) {
-    return instantiateEnemyFromTemplate(cached, baseScale);
+  let cached = ENEMY_TEMPLATE_CACHE.get(cacheKey);
+  if (!cached) {
+    const raw = buildRawEnemyModel(kind, levelSeed);
+    cached = buildEnemyTemplate(raw, cacheKey);
+  }
+  const rig = instantiateEnemyFromTemplate(cached, baseScale);
+  if (kind === 'shielded') {
+    const bubble = getEnemyShieldBubble();
+    rig.group.add(bubble);
+    rig.shieldBubble = bubble;
+  }
+  return rig;
+}
+
+function buildSpecialEnemyModel(kind: EnemyKind, scaleFactor: number): EnemyRig {
+  const group = new THREE.Group();
+  const hitMeshes: THREE.Mesh[] = [];
+  const baseEmissives: THREE.Color[] = [];
+  const baseEmissiveIntensities: number[] = [];
+
+  const reg = (m: THREE.Mesh) => {
+    const mat = m.material as THREE.MeshStandardMaterial;
+    hitMeshes.push(m);
+    baseEmissives.push(mat.emissive.clone());
+    baseEmissiveIntensities.push(mat.emissiveIntensity);
+    return m;
+  };
+
+  const makeHullMat = (color: number, emissive: number, ei = 0.55) =>
+    new THREE.MeshStandardMaterial({
+      color,
+      emissive,
+      emissiveIntensity: ei,
+      metalness: 0.72,
+      roughness: 0.34,
+    });
+
+  const makeAccentMat = (color: number, emissive: number, ei = 1.65) =>
+    new THREE.MeshStandardMaterial({
+      color,
+      emissive,
+      emissiveIntensity: ei,
+      metalness: 0.25,
+      roughness: 0.18,
+    });
+
+  let coreMesh: THREE.Mesh;
+  let haloZ = 1.6;
+  let haloRadius = 1.4;
+
+  if (kind === 'kamikaze') {
+    // Sleek crimson-orange dart needle that charges straight at the player
+    const hull = makeHullMat(0x520b15, 0xff2244, 0.75);
+    const accent = makeAccentMat(0xffd7ba, 0xff3b30, 1.9);
+    const body = reg(new THREE.Mesh(new THREE.ConeGeometry(0.72, 3.2, 4), hull));
+    body.rotation.x = Math.PI / 2;
+    group.add(body);
+    const wing = reg(new THREE.Mesh(new THREE.BoxGeometry(2.7, 0.12, 0.85), hull));
+    wing.position.set(0, 0, -0.45);
+    group.add(wing);
+    const stripe = reg(new THREE.Mesh(new THREE.BoxGeometry(2.8, 0.16, 0.16), accent));
+    stripe.position.set(0, 0.05, -0.25);
+    group.add(stripe);
+    coreMesh = reg(new THREE.Mesh(new THREE.OctahedronGeometry(0.45, 0), accent));
+    coreMesh.position.set(0, 0, 1.35);
+    group.add(coreMesh);
+    haloRadius = 1.25;
+  } else if (kind === 'shielded') {
+    // Bulky cobalt-cyan armored saucer with translucent energy barrier
+    const hull = makeHullMat(0x172b4d, 0x0ea5e9, 0.52);
+    const accent = makeAccentMat(0xe0f2fe, 0x38bdf8, 1.6);
+    const body = reg(new THREE.Mesh(new THREE.CylinderGeometry(1.45, 1.65, 0.95, 8), hull));
+    group.add(body);
+    for (const side of [-1, 1]) {
+      const pod = reg(new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.75, 1.85), hull));
+      pod.position.set(side * 1.55, 0, 0.1);
+      group.add(pod);
+    }
+    const ring = reg(new THREE.Mesh(new THREE.TorusGeometry(1.38, 0.1, 6, 8), accent));
+    ring.rotation.x = Math.PI / 2;
+    group.add(ring);
+    coreMesh = reg(new THREE.Mesh(new THREE.SphereGeometry(0.55, 10, 10), accent));
+    coreMesh.position.set(0, 0.1, 1.35);
+    group.add(coreMesh);
+    haloZ = 1.75;
+    haloRadius = 1.8;
+  } else if (kind === 'sniper') {
+    // Elongated twin-rail yellow-white sniper craft
+    const hull = makeHullMat(0x272a36, 0xfacc15, 0.45);
+    const accent = makeAccentMat(0xfef08a, 0xfacc15, 1.9);
+    const spine = reg(new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.6, 2.9), hull));
+    group.add(spine);
+    for (const side of [-1, 1]) {
+      const rail = reg(new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.24, 4.1), accent));
+      rail.position.set(side * 0.58, 0, 0.7);
+      group.add(rail);
+      const wing = reg(new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.12, 0.75), hull));
+      wing.position.set(side * 1.25, 0, -0.5);
+      wing.rotation.z = side * 0.22;
+      group.add(wing);
+    }
+    coreMesh = reg(new THREE.Mesh(new THREE.OctahedronGeometry(0.42, 0), accent));
+    coreMesh.position.set(0, 0, 1.65);
+    group.add(coreMesh);
+    haloZ = 2.05;
+    haloRadius = 1.1;
+  } else if (kind === 'mine_layer') {
+    // Wide amber-orange industrial mine barge
+    const hull = makeHullMat(0x452208, 0xf59e0b, 0.55);
+    const accent = makeAccentMat(0xfde68a, 0xf97316, 1.75);
+    const deck = reg(new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.75, 2.1), hull));
+    group.add(deck);
+    for (const side of [-1, 1]) {
+      const pontoon = reg(new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 2.8, 8), hull));
+      pontoon.rotation.x = Math.PI / 2;
+      pontoon.position.set(side * 1.75, -0.25, 0);
+      group.add(pontoon);
+      const lamp = reg(new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.22, 0.25), accent));
+      lamp.position.set(side * 1.1, 0.45, 0.9);
+      group.add(lamp);
+    }
+    coreMesh = reg(new THREE.Mesh(new THREE.SphereGeometry(0.55, 10, 10), accent));
+    coreMesh.position.set(0, -0.35, 1.0);
+    group.add(coreMesh);
+    haloRadius = 1.85;
+  } else if (kind === 'splitter') {
+    // Twin-core magenta/lime bio-hex ship that splits into 2 mini fighters
+    const hull = makeHullMat(0x3b0f47, 0xd946ef, 0.65);
+    const lime = makeAccentMat(0xd9f99d, 0xa3e635, 1.75);
+    for (const side of [-1, 1]) {
+      const pod = reg(new THREE.Mesh(new THREE.OctahedronGeometry(0.95, 0), hull));
+      pod.scale.set(0.85, 0.65, 1.45);
+      pod.position.set(side * 0.92, 0, 0);
+      group.add(pod);
+      const blade = reg(new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.12, 0.6), lime));
+      blade.position.set(side * 1.65, 0, 0.1);
+      group.add(blade);
+    }
+    coreMesh = reg(new THREE.Mesh(new THREE.BoxGeometry(0.95, 0.32, 0.55), lime));
+    coreMesh.position.set(0, 0, 0.65);
+    group.add(coreMesh);
+    haloRadius = 1.6;
+  } else {
+    // split_mini: nimble half-size magenta-lime shard fighter
+    const hull = makeHullMat(0x4c105c, 0xe879f9, 0.8);
+    const lime = makeAccentMat(0xd9f99d, 0xa3e635, 1.85);
+    const body = reg(new THREE.Mesh(new THREE.OctahedronGeometry(0.85, 0), hull));
+    body.scale.set(0.85, 0.6, 1.35);
+    group.add(body);
+    coreMesh = reg(new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.2, 0.45), lime));
+    coreMesh.position.set(0, 0, 0.85);
+    group.add(coreMesh);
+    haloRadius = 1.0;
   }
 
-  const raw = buildRawEnemyModel(kind, levelSeed);
-  const template = buildEnemyTemplate(raw, cacheKey);
-  return instantiateEnemyFromTemplate(template, baseScale);
+  const telegraphHalo = new THREE.Mesh(
+    new THREE.RingGeometry(haloRadius * 0.72, haloRadius, 20),
+    new THREE.MeshBasicMaterial({
+      color: 0xffaa22,
+      transparent: true,
+      opacity: 0.75,
+      side: THREE.DoubleSide,
+    })
+  );
+  telegraphHalo.position.set(0, 0, haloZ);
+  telegraphHalo.visible = false;
+  group.add(telegraphHalo);
+
+  group.scale.setScalar(scaleFactor);
+  return {
+    group,
+    hitMeshes,
+    baseMaterials: [],
+    coreMesh,
+    telegraphHalo,
+    baseEmissives,
+    baseEmissiveIntensities,
+    baseScale: scaleFactor,
+  };
 }
 
 function buildRawEnemyModel(kind: EnemyKind, levelSeed = 1): EnemyRig {
+  if (
+    kind === 'kamikaze' ||
+    kind === 'shielded' ||
+    kind === 'sniper' ||
+    kind === 'mine_layer' ||
+    kind === 'splitter' ||
+    kind === 'split_mini'
+  ) {
+    return buildSpecialEnemyModel(kind, 1.0);
+  }
   const group = new THREE.Group();
   const hitMeshes: THREE.Mesh[] = [];
   const baseEmissives: THREE.Color[] = [];

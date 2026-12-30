@@ -10,6 +10,7 @@ import type {
   PilotRankId,
   TrailColorId,
 } from './types.ts';
+import type { HazardEventKind, PowerUpKind, RandomEventKind } from './packDefs.ts';
 
 export const MAX_COOP_PLAYERS = 2;
 
@@ -95,6 +96,41 @@ export interface CoopFragmentSync {
   z: number;
 }
 
+export interface CoopHazardItemSync {
+  id: number;
+  kind: HazardEventKind | 'meteor' | 'cargo' | 'rescue' | 'ring';
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  radius: number;
+  gapX?: number;
+  phase?: number;
+  warnTimer?: number;
+  active?: boolean;
+  scale?: number;
+}
+
+export interface CoopEventSync {
+  kind: HazardEventKind | RandomEventKind;
+  category: 'hazard' | 'event';
+  timeLeft: number;
+  duration: number;
+  blackoutFactor: number;
+  progress: number;
+  progressTarget: number;
+}
+
+export interface CoopPowerUpSync {
+  id: number;
+  kind: PowerUpKind;
+  x: number;
+  y: number;
+  z: number;
+}
+
 export interface CoopWorldSync {
   wave: number;
   sectorMode: ArenaThemeId;
@@ -106,6 +142,9 @@ export interface CoopWorldSync {
   bossChaseTimer: number;
   enemies: CoopEnemySync[];
   fragments: CoopFragmentSync[];
+  activeEvent?: CoopEventSync | null;
+  hazards?: CoopHazardItemSync[];
+  powerUps?: CoopPowerUpSync[];
 }
 
 export interface CoopBoltVisual {

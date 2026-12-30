@@ -13,6 +13,7 @@ import {
   Users,
 } from 'lucide-react';
 import { CYBER_MODS, JETS, type HudSnapshot, type WeaponPattern } from '../game/types';
+import { POWERUP_SPECS } from '../game/packDefs';
 import type { TutorialStepId } from '../game/tutorial';
 import { AudioMixerButton } from './AudioControls';
 
@@ -200,6 +201,48 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           </div>
 
+          {hud.levelMissions && hud.levelMissions.length > 0 && (
+            <div className="hidden sm:block w-48 bg-[#040b14]/76 border border-emerald-400/25 px-2 py-1 rounded-sm space-y-0.5">
+              <div className="flex items-center justify-between text-[8px] tracking-[0.14em] text-emerald-300/80 uppercase font-bold">
+                <span>Missions</span>
+                <span className="tabular-nums">
+                  {hud.levelMissions.filter((m) => m.completed).length}/{hud.levelMissions.length}
+                </span>
+              </div>
+              {hud.levelMissions.map((m) => (
+                <div
+                  key={m.id}
+                  className={`flex items-center justify-between gap-1.5 text-[8.5px] leading-tight ${
+                    m.completed ? 'text-emerald-300 line-through opacity-75' : 'text-slate-200'
+                  }`}
+                >
+                  <span className="truncate">{m.label}</span>
+                  <span className="shrink-0 tabular-nums text-[8px]">
+                    {m.completed ? '✓' : `${m.progress}/${m.target}`}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {hud.activePowerUps && hud.activePowerUps.length > 0 && (
+            <div className="flex flex-wrap gap-1 max-w-[13rem]">
+              {hud.activePowerUps.map((p) => {
+                const spec = POWERUP_SPECS[p.kind];
+                return (
+                  <div
+                    key={p.kind}
+                    className="px-1.5 py-0.5 bg-[#040b14]/88 border rounded-[2px] text-[9px] font-bold tracking-wider uppercase tabular-nums flex items-center gap-1"
+                    style={{ borderColor: spec.color, color: spec.color }}
+                  >
+                    <span>{spec.shortLabel}</span>
+                    <span className="text-white">{p.timeLeft.toFixed(1)}s</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
           {hud.coop?.active && hud.coop.partner && (
             <div className="w-36 sm:w-52 bg-[#04111d]/88 border border-sky-400/55 px-2 py-1 rounded-sm">
               <div className="flex items-center justify-between gap-1 text-[9px] sm:text-[10px] font-bold tracking-wider uppercase">
@@ -315,6 +358,50 @@ export const GameHud: React.FC<GameHudProps> = ({
               }`}
             >
               {hud.bannerText}
+            </div>
+          )}
+
+          {hud.activeEvent && (
+            <div
+              className={`w-full max-w-[18rem] px-2.5 py-1 rounded-sm border ${
+                hud.activeEvent.category === 'hazard'
+                  ? 'bg-[#1c0806]/90 border-orange-400/75 text-orange-200'
+                  : 'bg-[#071522]/88 border-sky-400/65 text-sky-200'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2 text-[9px] sm:text-[10px] font-bold tracking-[0.12em] uppercase">
+                <span className="truncate">{hud.activeEvent.label}</span>
+                <span className="shrink-0 tabular-nums text-amber-200">
+                  {hud.activeEvent.kind === 'rescue_ship' && hud.activeEvent.progressTarget
+                    ? `${Math.min(100, Math.round(((hud.activeEvent.progress ?? 0) / hud.activeEvent.progressTarget) * 100))}%`
+                    : hud.activeEvent.kind === 'bonus_ring_run' && hud.activeEvent.progressTarget
+                    ? `${hud.activeEvent.progress ?? 0}/${hud.activeEvent.progressTarget}`
+                    : `${Math.max(0, hud.activeEvent.timeLeft).toFixed(1)}s`}
+                </span>
+              </div>
+              <div className="mt-0.5 h-1 w-full bg-black/70 overflow-hidden">
+                <div
+                  className={`h-full transition-[width] duration-100 ${
+                    hud.activeEvent.category === 'hazard'
+                      ? 'bg-gradient-to-r from-orange-500 to-amber-300'
+                      : 'bg-gradient-to-r from-sky-400 to-emerald-300'
+                  }`}
+                  style={{
+                    width: `${
+                      (hud.activeEvent.kind === 'rescue_ship' || hud.activeEvent.kind === 'bonus_ring_run') &&
+                      hud.activeEvent.progressTarget
+                        ? Math.max(
+                            0,
+                            Math.min(100, ((hud.activeEvent.progress ?? 0) / hud.activeEvent.progressTarget) * 100)
+                          )
+                        : Math.max(
+                            0,
+                            Math.min(100, (hud.activeEvent.timeLeft / Math.max(0.1, hud.activeEvent.duration)) * 100)
+                          )
+                    }%`,
+                  }}
+                />
+              </div>
             </div>
           )}
         </div>

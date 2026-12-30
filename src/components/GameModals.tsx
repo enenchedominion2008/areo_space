@@ -35,6 +35,7 @@ import {
   Music,
 } from 'lucide-react';
 import { formatGraphicsQualityLabel, type GraphicsQuality } from '../game/graphics';
+import { BADGE_LIST, type BadgeId } from '../game/packDefs';
 import {
   ARENA_THEMES,
   CYBER_MODS,
@@ -218,6 +219,11 @@ export const GameModals: React.FC<GameModalsProps> = ({
   const slots = backendState?.slots ?? [];
   const autosaveSlot = slots.find((s) => s.slot_id === 'autosave') || slots[0];
   const leaderboard = backendState?.leaderboard ?? [];
+  const [boardSection, setBoardSection] = useState<'scores' | 'badges'>('scores');
+  const earnedBadgeSet = new Set<BadgeId>([
+    ...(profile?.unlocked_badges ?? []),
+    ...(hud.unlockedBadges ?? []),
+  ]);
 
   const handleCopyInviteLink = () => {
     if (!coopRoom) return;
@@ -830,37 +836,102 @@ export const GameModals: React.FC<GameModalsProps> = ({
               })()}
 
             {activeTab === 'leaderboard' && (
-              <>
-                {leaderboard.length === 0 ? (
-                  <div className="py-10 text-center text-slate-400 text-sm">
-                    No completed sorties recorded yet. Launch a mission to set the first high score!
-                  </div>
-                ) : (
-                  <div className="divide-y divide-slate-800 border border-slate-800 bg-[#040a12]">
-                    {leaderboard.map((entry, idx) => {
-                      const entryRank = getLeaderboardEntryRank(entry);
-                      return (
-                        <div key={entry.id} className="flex items-center justify-between px-4 py-2.5 text-xs">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="w-6 text-amber-300 font-bold tabular-nums">#{idx + 1}</span>
-                            <PilotRankBadge rank={entryRank} />
-                            <span className="font-bold text-white">{entry.pilot_name}</span>
-                            <span className="text-fuchsia-300">
-                              {JETS[entry.selected_jet || 'vanguard']?.name}
-                            </span>
-                            <span className="text-slate-400 tabular-nums">
-                              Lvl {entry.wave}/30 · {entry.kills} Kills
+              <div className="space-y-3">
+                <div className="flex items-center gap-2 border-b border-slate-800 pb-2">
+                  <button
+                    type="button"
+                    onClick={() => setBoardSection('scores')}
+                    className={`px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider rounded-sm border transition-colors ${
+                      boardSection === 'scores'
+                        ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                        : 'bg-[#040a12] border-slate-700 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    High Scores
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBoardSection('badges')}
+                    className={`px-3 py-1.5 text-[11px] font-bold uppercase tracking-wider rounded-sm border transition-colors flex items-center gap-1.5 ${
+                      boardSection === 'badges'
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                        : 'bg-[#040a12] border-slate-700 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    <Award className="w-3.5 h-3.5" />
+                    <span>
+                      Badges {earnedBadgeSet.size}/{BADGE_LIST.length}
+                    </span>
+                  </button>
+                </div>
+
+                {boardSection === 'scores' ? (
+                  leaderboard.length === 0 ? (
+                    <div className="py-10 text-center text-slate-400 text-sm">
+                      No completed sorties recorded yet. Launch a mission to set the first high score!
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-800 border border-slate-800 bg-[#040a12]">
+                      {leaderboard.map((entry, idx) => {
+                        const entryRank = getLeaderboardEntryRank(entry);
+                        return (
+                          <div key={entry.id} className="flex items-center justify-between px-4 py-2.5 text-xs">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="w-6 text-amber-300 font-bold tabular-nums">#{idx + 1}</span>
+                              <PilotRankBadge rank={entryRank} />
+                              <span className="font-bold text-white">{entry.pilot_name}</span>
+                              <span className="text-fuchsia-300">
+                                {JETS[entry.selected_jet || 'vanguard']?.name}
+                              </span>
+                              <span className="text-slate-400 tabular-nums">
+                                Lvl {entry.wave}/30 · {entry.kills} Kills
+                              </span>
+                            </div>
+                            <span className="text-emerald-300 font-bold tabular-nums text-sm">
+                              {entry.score.toLocaleString()}
                             </span>
                           </div>
-                          <span className="text-emerald-300 font-bold tabular-nums text-sm">
-                            {entry.score.toLocaleString()}
-                          </span>
+                        );
+                      })}
+                    </div>
+                  )
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {BADGE_LIST.map((badge) => {
+                      const unlocked = earnedBadgeSet.has(badge.id);
+                      return (
+                        <div
+                          key={badge.id}
+                          className={`p-3 border rounded-sm flex items-start gap-2.5 ${
+                            unlocked
+                              ? 'bg-[#081723] border-amber-400/55'
+                              : 'bg-[#040a12] border-slate-800 opacity-60'
+                          }`}
+                        >
+                          <div
+                            className="w-7 h-7 shrink-0 rounded-sm border flex items-center justify-center"
+                            style={{
+                              borderColor: unlocked ? badge.color : '#334155',
+                              color: unlocked ? badge.color : '#64748b',
+                            }}
+                          >
+                            <Award className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                              <span>{badge.name}</span>
+                              {unlocked && (
+                                <span className="text-[9px] uppercase text-emerald-300">Earned</span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-slate-400 leading-snug">{badge.desc}</div>
+                          </div>
                         </div>
                       );
                     })}
                   </div>
                 )}
-              </>
+              </div>
             )}
 
             {activeTab === 'coop' && (
@@ -1737,6 +1808,22 @@ export const GameModals: React.FC<GameModalsProps> = ({
             <div className="text-xs text-slate-300 tabular-nums">
               PYTHON CREDIT BALANCE:{' '}
               <span className="font-bold text-amber-300">{credits.toLocaleString()} CR</span>
+            </div>
+            <div className="flex items-center justify-center gap-3 pt-1 text-[10px] text-slate-300 tabular-nums">
+              <span>
+                BADGES:{' '}
+                <strong className="text-amber-300">
+                  {earnedBadgeSet.size}/{BADGE_LIST.length}
+                </strong>
+              </span>
+              {hud.levelMissions && hud.levelMissions.length > 0 && (
+                <span>
+                  MISSIONS:{' '}
+                  <strong className="text-emerald-300">
+                    {hud.levelMissions.filter((m) => m.completed).length}/{hud.levelMissions.length}
+                  </strong>
+                </span>
+              )}
             </div>
           </div>
 

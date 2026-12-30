@@ -10,6 +10,7 @@ import {
   type SaveSlotRecord,
   type TrailColorId,
 } from '../game/types';
+import type { BadgeId } from '../game/packDefs';
 
 const OFFLINE_CACHE_KEY = 'vanguard_vector_offline_state_v1';
 const PLAYER_ID_KEY = 'player_id';
@@ -63,6 +64,7 @@ function createDefaultState(): BackendState {
       hull_upgrade: 0,
       shield_upgrade: 0,
       laser_upgrade: 0,
+      unlocked_badges: [],
       updated_at: new Date().toISOString(),
     },
     slots: [],
@@ -191,6 +193,12 @@ export async function saveCheckpointToPython(
         selected_jet: checkpoint.jetId,
         high_score: Math.max(state.profile.high_score, checkpoint.score),
         best_wave: Math.max(state.profile.best_wave, checkpoint.wave),
+        unlocked_badges: Array.from(
+          new Set([
+            ...(state.profile.unlocked_badges ?? []),
+            ...(checkpoint.unlockedBadges ?? []),
+          ])
+        ),
         updated_at: now,
       },
     };
@@ -240,6 +248,7 @@ export async function submitScoreToPython(params: {
   maxMultiplier: number;
   accuracy: number;
   clearAutosave?: boolean;
+  unlockedBadges?: BadgeId[];
 }): Promise<{ ok: boolean; earned_credits: number; state: BackendState }> {
   try {
     const res = await requestJson<{ ok: boolean; earned_credits: number; state: BackendState }>('/api/score', {
@@ -253,6 +262,7 @@ export async function submitScoreToPython(params: {
         max_multiplier: params.maxMultiplier,
         accuracy: params.accuracy,
         clear_autosave: params.clearAutosave ?? true,
+        unlocked_badges: params.unlockedBadges ?? [],
       }),
     });
     writeCachedState(res.state);
@@ -290,6 +300,12 @@ export async function submitScoreToPython(params: {
         total_kills: state.profile.total_kills + params.kills,
         total_runs: state.profile.total_runs + 1,
         credits: state.profile.credits + earned,
+        unlocked_badges: Array.from(
+          new Set([
+            ...(state.profile.unlocked_badges ?? []),
+            ...(params.unlockedBadges ?? []),
+          ])
+        ),
         updated_at: now,
       },
     };

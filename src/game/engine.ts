@@ -7,7 +7,17 @@ import { AudioEngine } from './audio';
 import { CyberTrenchEnvironment } from './environment';
 import { LivingEnvironmentSet } from './envLiving';
 import { CinematicEffectsSystem, createInstancedLaserSheathMaterial } from './effects';
+import { HazardsAndEventsSystem } from './hazardsAndEvents';
 import { PerfOverlay } from './perfOverlay';
+import {
+  POWERUP_SPECS,
+  SPECIAL_ENEMY_KINDS,
+  generateLevelMissions,
+  type ActivePowerUpHud,
+  type BadgeId,
+  type LevelMission,
+  type PowerUpKind,
+} from './packDefs';
 import {
   loadGraphicsQuality,
   saveGraphicsQuality,
@@ -81,6 +91,8 @@ const _hemiNormalSky = new THREE.Color(0x88b4e8);
 const _hemiEmeraldSky = new THREE.Color(0x84dbc4);
 const _hemiNormalGround = new THREE.Color(0x16202e);
 const _hemiEmeraldGround = new THREE.Color(0x1d5844);
+const _blackoutBg = new THREE.Color(0x010206);
+const _beamUpAxis = new THREE.Vector3(0, 1, 0);
 
 const AFTERBURNER_DURATION = 5.0;
 const AFTERBURNER_COOLDOWN = 14.0;
@@ -187,6 +199,14 @@ interface EnemyActor {
   scoreValue: number;
   formationLock?: boolean;
   droneSweepDir?: number;
+  enemyShield?: number;
+  maxEnemyShield?: number;
+  chargeActive?: boolean;
+  chargeVx?: number;
+  chargeVy?: number;
+  chargeVz?: number;
+  rearAmbush?: boolean;
+  isSplitMini?: boolean;
 }
 
 interface AreaHazard {
@@ -222,6 +242,7 @@ export interface EngineCallbacks {
     maxMultiplier: number;
     accuracy: number;
     victory: boolean;
+    unlockedBadges?: BadgeId[];
   }) => void;
   onCoopSend?: (msg: CoopClientToServerMessage) => void;
   onCoopMatchEnd?: (summary: CoopMatchEndPayload) => void;
@@ -272,6 +293,10 @@ export class SpaceShooterEngine {
   private empRingTimer = 0;
   private shieldPulseRingMesh: THREE.Mesh;
   private shieldPulseRingTimer = 0;
+  private hazardsEvents: HazardsAndEventsSystem;
+  private sniperAimBeams: THREE.Mesh[] = [];
+  private sniperAimGeo: THREE.CylinderGeometry;
+  private sniperAimMat: THREE.MeshBasicMaterial;
 
   // Pools & active actors (ALL bolts rendered in 4 InstancedMeshes total!)
   private playerBolts: PlayerBolt[] = [];
@@ -413,6 +438,19 @@ export class SpaceShooterEngine {
   private pickupSeq = 0;
   private emeraldLightBlend = 0;
 
+  // Pack 4: temporary power-ups, optional missions & unlockable badges
+  private slowMoTimer = 0;
+  private magnetTimer = 0;
+  private doubleScoreTimer = 0;
+  private invincibleTimer = 0;
+  private levelMissions: LevelMission[] = [];
+  private unlockedBadges = new Set<BadgeId>();
+  private specialKillsSeen = new Set<EnemyKind>();
+  private nearMissTotal = 0;
+  private powerUpsCollected = 0;
+  private blackoutKillsThisEvent = 0;
+  private allThreeMissionsAwardedThisLevel = false;
+
   // Boss Chase Phase & Boss Scene Transition state
   private bossSceneBlend = 0;
   private lastBossActive = false;
@@ -498,6 +536,93 @@ export class SpaceShooterEngine {
     this.environment.setQuality(this.resolvedQuality);
     this.scene.add(this.environment.group);
     this.livingEnv = new LivingEnvironmentSet(this.scene, this.resolvedQuality);
+
+    // Pre-allocated pool of 3 sniper aiming laser lines (shared geometry & material)
+    this.sniperAimGeo = new THREE.CylinderGeometry(0.055, 0.055, 1, 6, 1, true);
+    this.sniperAimMat = new THREE.MeshBasicMaterial({
+      color: 0xfacc15,
+      transparent: true,
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    for (let i = 0; i < 3; i++) {
+      const beam = new THREE.Mesh(this.sniperAimGeo, this.sniperAimMat);
+      beam.visible = false;
+      this.scene.add(beam);
+      this.sniperAimBeams.push(beam);
+    }
+
+    // Pooled sector hazards, random events & temporary power-ups
+    this.hazardsEvents = new HazardsAndEventsSystem(this.scene, {
+      onBanner: (text, duration = 1.5, priority = 'normal') => {
+        this.showBanner(text, duration, priority);
+      },
+      onPickupText: (text) => this.showPickup(text),
+      onPlayerHit: (damage, sourceX, sourceY, heavy) => {
+        if (this.invincibleTimer > 0 || this.invulnTimer > 0 || this.afterburnerActiveTimer > 0) return;
+        this.damagePlayer(damage, {
+          isHeavy: heavy,
+          invulnDuration: heavy ? 0.42 : 0.25,
+          sourceX,
+          sourceY,
+        });
+      },
+      onNearMiss: () => {
+        this.nearMissTotal++;
+        const bonus = Math.round(250 * this.multiplier * (this.doubleScoreTimer > 0 ? 2 : 1));
+        this.score += bonus;
+        if (this.score > this.highScore) this.highScore = this.score;
+        this.showPickup(`NEAR MISS +${bonus}`);
+        this.advanceMission('near_miss', 1);
+        if (this.nearMissTotal >= 5) this.unlockBadge('dodge_master');
+      },
+      onScoreBonus: (points) => {
+        const multPoints = Math.round(points * (this.doubleScoreTimer > 0 ? 2 : 1));
+        this.score += multPoints;
+        if (this.score > this.highScore) this.highScore = this.score;
+      },
+      onPowerUpCollected: (kind) => this.applyPowerUp(kind),
+      onRescueComplete: () => {
+        const bonus = Math.round(1200 * (this.doubleScoreTimer > 0 ? 2 : 1));
+        this.score += bonus;
+        if (this.score > this.highScore) this.highScore = this.score;
+        this.shield = Math.min(this.maxShield, this.shield + 60);
+        this.health = Math.min(this.maxHealth, this.health + 35);
+        this.showBanner(`RESCUE COMPLETE +${bonus}`, 1.5);
+        this.unlockBadge('savior');
+      },
+      onRingRunComplete: (ringsHit) => {
+        if (ringsHit >= 4) {
+          this.unlockBadge('ring_ace');
+        }
+        if (ringsHit > 0) {
+          this.showPickup(`RING RUN ${ringsHit}/6`);
+        }
+      },
+      onHazardEventComplete: (_kind, _tookHit) => {
+        this.unlockBadge('hazard_survivor');
+        this.advanceMission('event_complete', 1);
+      },
+      onRandomEventComplete: (kind, tookHit) => {
+        this.advanceMission('event_complete', 1);
+        if (kind === 'cargo_ship' && !tookHit) {
+          this.unlockBadge('cargo_dodger');
+        } else if (kind === 'rear_ambush') {
+          this.unlockBadge('ambush_breaker');
+        } else if (kind === 'blackout') {
+          this.blackoutKillsThisEvent = 0;
+        }
+      },
+      onRequestRearAmbush: () => this.spawnRearAmbushWave(),
+      onPlayChime: () => this.audio.playWaveClear(),
+      onPlayWarning: () => this.audio.playEnemyWarning(),
+      onPlayExplosion: (x, y, z, colorHex, size) => {
+        this.effects.spawnExplosion(x, y, z, size, colorHex, 12);
+        this.audio.playExplosion('small');
+      },
+    });
+    this.hazardsEvents.setBounds(this.boundsX, this.minY, this.maxY);
 
     this.playerRig = createPlayerShip(this.jetId);
     this.playerRig.group.position.set(0, this.shipY, 0);
@@ -1188,6 +1313,19 @@ export class SpaceShooterEngine {
     this.podTimer = 0;
     this.wingmanTimer = 0;
     this.wingmanFireCooldown = 0;
+    this.slowMoTimer = 0;
+    this.magnetTimer = 0;
+    this.doubleScoreTimer = 0;
+    this.invincibleTimer = 0;
+    this.nearMissTotal = 0;
+    this.powerUpsCollected = 0;
+    this.blackoutKillsThisEvent = 0;
+    this.allThreeMissionsAwardedThisLevel = false;
+    if (profile?.unlocked_badges) {
+      for (const b of profile.unlocked_badges) {
+        this.unlockedBadges.add(b);
+      }
+    }
     this.wingmanLeftBlockCd = 0;
     this.wingmanRightBlockCd = 0;
     this.invulnTimer = 1.2;
@@ -1602,6 +1740,16 @@ export class SpaceShooterEngine {
     this.feverTimer = 0;
     this.bossSlowMoTimer = 0;
     this.invulnTimer = 1.5;
+    this.slowMoTimer = 0;
+    this.magnetTimer = 0;
+    this.doubleScoreTimer = 0;
+    this.invincibleTimer = 0;
+    if (checkpoint.unlockedBadges) {
+      for (const b of checkpoint.unlockedBadges) this.unlockedBadges.add(b);
+    }
+    if (checkpoint.specialKillsSeen) {
+      for (const k of checkpoint.specialKillsSeen) this.specialKillsSeen.add(k);
+    }
     this.resetBossChaseState(true);
     this.phase = 'playing';
 
@@ -1633,6 +1781,8 @@ export class SpaceShooterEngine {
       shipY: Number(this.shipY.toFixed(2)),
       waveProgress: this.waveKills,
       waveTotal: this.waveTotal,
+      unlockedBadges: Array.from(this.unlockedBadges),
+      specialKillsSeen: Array.from(this.specialKillsSeen),
     };
   }
 
@@ -1788,6 +1938,8 @@ export class SpaceShooterEngine {
     this.empRingTimer = 0;
     this.shieldPulseRingMesh.visible = false;
     this.shieldPulseRingTimer = 0;
+    this.hideSniperAimBeams();
+    this.hazardsEvents.clearAll();
     this.resetBossChaseState(true);
   }
 
@@ -1825,13 +1977,48 @@ export class SpaceShooterEngine {
     this.goldenDroneSpawnedThisWave = false;
     this.goldenDroneTimer = THREE.MathUtils.randFloat(6.0, 10.5);
     this.resetBossChaseState(true);
+    this.hazardsEvents.resetLevel();
+    this.hazardsEvents.setBounds(this.boundsX, this.minY, this.maxY);
+    this.blackoutKillsThisEvent = 0;
+    this.allThreeMissionsAwardedThisLevel = false;
+    this.levelMissions = generateLevelMissions(cfg.level, cfg.arena);
+    if (cfg.level >= 10) {
+      this.unlockBadge('sector_veteran');
+    }
 
     const squadSize = cfg.level >= 6 ? 5 : 3;
     let totalQueuedEnemies = 0;
+    // Progressive introduction of 5 new special enemy types (one new type every 2 levels)
+    const unlockedSpecials: EnemyKind[] = [];
+    if (cfg.level >= 2) unlockedSpecials.push('kamikaze');
+    if (cfg.level >= 4) unlockedSpecials.push('shielded');
+    if (cfg.level >= 6) unlockedSpecials.push('sniper');
+    if (cfg.level >= 8) unlockedSpecials.push('mine_layer');
+    if (cfg.level >= 10) unlockedSpecials.push('splitter');
+    const debutSpecial: EnemyKind | null =
+      cfg.level === 2
+        ? 'kamikaze'
+        : cfg.level === 4
+        ? 'shielded'
+        : cfg.level === 6
+        ? 'sniper'
+        : cfg.level === 8
+        ? 'mine_layer'
+        : cfg.level === 10
+        ? 'splitter'
+        : null;
+
     for (let i = 0; i < cfg.squadCount; i++) {
       if (i === 2 || (cfg.level >= 5 && i === 7) || (cfg.level >= 10 && i === 12)) {
         this.waveSpawnQueue.push('v_squad');
         totalQueuedEnemies += squadSize;
+      } else if (debutSpecial && (i === 1 || i === 3 || i === cfg.squadCount - 2)) {
+        this.waveSpawnQueue.push(debutSpecial);
+        totalQueuedEnemies += 1;
+      } else if (unlockedSpecials.length > 0 && i % 4 === 1) {
+        const pick = unlockedSpecials[(i + cfg.level) % unlockedSpecials.length];
+        this.waveSpawnQueue.push(pick);
+        totalQueuedEnemies += 1;
       } else if (cfg.level >= 3 && i % 5 === 4) {
         this.waveSpawnQueue.push('bomber');
         totalQueuedEnemies += 1;
@@ -1883,6 +2070,9 @@ export class SpaceShooterEngine {
       targetZ?: number;
       phaseOffset?: number;
       formationLock?: boolean;
+      spawnZ?: number;
+      rearAmbush?: boolean;
+      isSplitMini?: boolean;
     }
   ): void {
     const cfg = LEVELS[this.wave - 1];
@@ -1908,6 +2098,18 @@ export class SpaceShooterEngine {
         ? -38
         : kind === 'golden_drone'
         ? -25
+        : kind === 'sniper'
+        ? THREE.MathUtils.randFloat(-46, -34)
+        : kind === 'mine_layer'
+        ? THREE.MathUtils.randFloat(-34, -24)
+        : kind === 'splitter'
+        ? THREE.MathUtils.randFloat(-36, -24)
+        : kind === 'shielded'
+        ? THREE.MathUtils.randFloat(-32, -22)
+        : kind === 'kamikaze'
+        ? -24
+        : kind === 'split_mini'
+        ? THREE.MathUtils.randFloat(-26, -18)
         : kind === 'bomber'
         ? -36
         : kind === 'gunship'
@@ -1920,6 +2122,18 @@ export class SpaceShooterEngine {
         ? cfg.bossHp
         : kind === 'golden_drone'
         ? Math.round(4 + this.wave * 0.85)
+        : kind === 'splitter'
+        ? Math.round(10 * waveScale)
+        : kind === 'mine_layer'
+        ? Math.round(9 * waveScale)
+        : kind === 'shielded'
+        ? Math.round(6.5 * waveScale)
+        : kind === 'sniper'
+        ? Math.round(5.5 * waveScale)
+        : kind === 'kamikaze'
+        ? Math.round(2.6 * waveScale)
+        : kind === 'split_mini'
+        ? Math.round(2.8 * waveScale)
         : kind === 'bomber'
         ? Math.round(12 * waveScale)
         : kind === 'gunship'
@@ -1927,11 +2141,25 @@ export class SpaceShooterEngine {
         : Math.round(3 * waveScale)) * coopHpMult
     );
 
+    const enemyShield = kind === 'shielded' ? Math.round(7.5 * waveScale * coopHpMult) : 0;
+
     const radius =
       kind === 'dreadnought'
         ? 5.0
         : kind === 'golden_drone'
         ? 2.05
+        : kind === 'splitter'
+        ? 2.45
+        : kind === 'mine_layer'
+        ? 2.4
+        : kind === 'shielded'
+        ? 2.35
+        : kind === 'sniper'
+        ? 2.05
+        : kind === 'kamikaze'
+        ? 1.55
+        : kind === 'split_mini'
+        ? 1.3
         : kind === 'bomber'
         ? 2.65
         : kind === 'gunship'
@@ -1943,13 +2171,27 @@ export class SpaceShooterEngine {
         ? 2500 + this.wave * 250
         : kind === 'golden_drone'
         ? 1200 + this.wave * 150
+        : kind === 'splitter'
+        ? 460
+        : kind === 'mine_layer'
+        ? 420
+        : kind === 'shielded'
+        ? 390
+        : kind === 'sniper'
+        ? 380
+        : kind === 'kamikaze'
+        ? 240
+        : kind === 'split_mini'
+        ? 170
         : kind === 'bomber'
         ? 480
         : kind === 'gunship'
         ? 350
         : 130;
 
-    rig.group.position.set(baseX, baseY + 3, -125);
+    const startZ = overrides?.spawnZ ?? -125;
+    const startY = overrides?.spawnZ !== undefined ? baseY : baseY + 3;
+    rig.group.position.set(baseX, startY, startZ);
     applyPbrShadowFlags(
       rig.group,
       this.resolvedQuality === 'high' && !this.isSoftwareGl && kind === 'dreadnought',
@@ -1962,8 +2204,8 @@ export class SpaceShooterEngine {
       kind,
       rig,
       x: baseX,
-      y: baseY + 3,
-      z: -125,
+      y: startY,
+      z: startZ,
       targetZ,
       baseX,
       baseY,
@@ -1973,14 +2215,18 @@ export class SpaceShooterEngine {
       age: 0,
       phaseOffset: overrides?.phaseOffset ?? Math.random() * Math.PI * 2,
       fireTimer:
-        kind === 'golden_drone'
+        kind === 'golden_drone' || kind === 'kamikaze'
           ? 999
           : kind === 'dreadnought'
           ? 1.4
+          : kind === 'sniper'
+          ? THREE.MathUtils.randFloat(1.3, 2.2)
           : THREE.MathUtils.randFloat(0.9, 2.0),
       bombTimer:
-        kind === 'golden_drone'
+        kind === 'golden_drone' || kind === 'kamikaze'
           ? 999
+          : kind === 'mine_layer'
+          ? 1.8
           : kind === 'dreadnought'
           ? 3.2
           : kind === 'bomber'
@@ -1998,6 +2244,10 @@ export class SpaceShooterEngine {
       scoreValue,
       formationLock: overrides?.formationLock,
       droneSweepDir: kind === 'golden_drone' ? droneSweepDir : undefined,
+      enemyShield: enemyShield > 0 ? enemyShield : undefined,
+      maxEnemyShield: enemyShield > 0 ? enemyShield : undefined,
+      rearAmbush: overrides?.rearAmbush,
+      isSplitMini: overrides?.isSplitMini,
     });
   }
 
@@ -2035,16 +2285,122 @@ export class SpaceShooterEngine {
     this.pickupSeq++;
   }
 
+  private unlockBadge(id: BadgeId): void {
+    if (this.unlockedBadges.has(id)) return;
+    this.unlockedBadges.add(id);
+    this.showPickup(`BADGE UNLOCKED`);
+    this.audio.playWaveClear();
+  }
+
+  private advanceMission(metric: LevelMission['metric'], amount = 1): void {
+    let newlyDone = false;
+    for (const m of this.levelMissions) {
+      if (m.completed || m.metric !== metric) continue;
+      m.progress = Math.min(m.target, m.progress + amount);
+      if (m.progress >= m.target) {
+        m.completed = true;
+        const pts = Math.round(m.rewardScore * (this.doubleScoreTimer > 0 ? 2 : 1));
+        this.score += pts;
+        if (this.score > this.highScore) this.highScore = this.score;
+        this.showPickup(`MISSION DONE +${pts}`);
+        newlyDone = true;
+      }
+    }
+    if (
+      newlyDone &&
+      !this.allThreeMissionsAwardedThisLevel &&
+      this.levelMissions.length === 3 &&
+      this.levelMissions.every((m) => m.completed)
+    ) {
+      this.allThreeMissionsAwardedThisLevel = true;
+      this.unlockBadge('mission_triple');
+    }
+  }
+
+  private applyPowerUp(kind: PowerUpKind): void {
+    const spec = POWERUP_SPECS[kind];
+    if (kind === 'slow_mo') {
+      this.slowMoTimer = spec.duration;
+    } else if (kind === 'magnet') {
+      this.magnetTimer = spec.duration;
+    } else if (kind === 'double_score') {
+      this.doubleScoreTimer = spec.duration;
+    } else if (kind === 'invincible') {
+      this.invincibleTimer = spec.duration;
+    }
+    this.powerUpsCollected++;
+    this.advanceMission('powerups', 1);
+    this.showPickup(`${spec.label} (${Math.round(spec.duration)}s)`);
+    this.audio.playPowerUp('wingman');
+    if (this.powerUpsCollected >= 5) {
+      this.unlockBadge('power_collector');
+    }
+  }
+
+  private spawnRearAmbushWave(): void {
+    // Spawns flankers behind camera that sweep past the sides onto the playfield
+    const lanes = [-this.boundsX * 0.72, this.boundsX * 0.72, 0];
+    for (let i = 0; i < lanes.length; i++) {
+      const lx = lanes[i];
+      const ly = i === 2 ? 3.2 : 0.4 + i * 0.6;
+      this.spawnEnemy('scout', {
+        baseX: lx,
+        baseY: ly,
+        targetZ: -25 - i * 2.5,
+        spawnZ: 15.5 + i * 2.0,
+        rearAmbush: true,
+        isSplitMini: true, // keep waveKills/waveTotal cleanly synchronized
+      });
+    }
+    this.audio.playEnemyWarning();
+  }
+
+  private hideSniperAimBeams(): void {
+    for (const beam of this.sniperAimBeams) {
+      beam.visible = false;
+    }
+  }
+
+  private updateSniperAimBeam(
+    index: number,
+    x1: number,
+    y1: number,
+    z1: number,
+    x2: number,
+    y2: number,
+    z2: number
+  ): void {
+    const beam = this.sniperAimBeams[index];
+    if (!beam) return;
+    _v1.set(x2 - x1, y2 - y1, z2 - z1);
+    const len = _v1.length();
+    if (len < 0.2) {
+      beam.visible = false;
+      return;
+    }
+    beam.position.set((x1 + x2) * 0.5, (y1 + y2) * 0.5, (z1 + z2) * 0.5);
+    beam.scale.set(1, len, 1);
+    _v1.divideScalar(len);
+    beam.quaternion.setFromUnitVectors(_beamUpAxis, _v1);
+    beam.visible = true;
+  }
+
   private updateEmeraldFillLight(dt: number, active: boolean): void {
     this.emeraldLightBlend = THREE.MathUtils.damp(this.emeraldLightBlend, active ? 1 : 0, 2.2, dt);
     if (this.emeraldLightBlend < 0.002 && !active) {
       this.emeraldLightBlend = 0;
     }
+    const blackout = this.hazardsEvents ? this.hazardsEvents.getBlackoutFactor() : 0;
     this.lightRig.fillHemi.color.copy(_hemiNormalSky).lerp(_hemiEmeraldSky, this.emeraldLightBlend * 0.65);
     this.lightRig.fillHemi.groundColor
       .copy(_hemiNormalGround)
       .lerp(_hemiEmeraldGround, this.emeraldLightBlend);
-    this.lightRig.fillHemi.intensity = 0.56 + this.emeraldLightBlend * 0.34;
+    this.lightRig.fillHemi.intensity = (0.56 + this.emeraldLightBlend * 0.34) * (1 - blackout * 0.86);
+    this.lightRig.sunKeyLight.intensity = 3.35 * (1 - blackout * 0.88);
+    this.lightRig.rimLight.intensity = 1.45 * (1 - blackout * 0.65);
+    if (blackout > 0.01 && this.scene.background instanceof THREE.Color) {
+      this.scene.background.lerp(_blackoutBg, Math.min(1, dt * 4.5));
+    }
   }
 
   // =========================================================================
@@ -2101,9 +2457,12 @@ export class SpaceShooterEngine {
       } else {
         this.updateGameplay(dt);
       }
-      this.audio.updateMusicState(this.lastBossActive ? 'boss' : 'game', this.phase === 'paused');
+      // Keep boss_music playing smoothly across hazard events and into any boss that immediately follows
+      const wantsBossMusic = this.lastBossActive || this.hazardsEvents.isHazardEventActive();
+      this.audio.updateMusicState(wantsBossMusic ? 'boss' : 'game', this.phase === 'paused');
     } else if (this.phase === 'paused') {
-      this.audio.updateMusicState(this.lastBossActive ? 'boss' : 'game', true);
+      const wantsBossMusic = this.lastBossActive || this.hazardsEvents.isHazardEventActive();
+      this.audio.updateMusicState(wantsBossMusic ? 'boss' : 'game', true);
     } else {
       this.audio.updateMusicState('menu', false);
     }
@@ -2191,6 +2550,10 @@ export class SpaceShooterEngine {
     if (this.dataVirusTimer > 0) this.dataVirusTimer = Math.max(0, this.dataVirusTimer - dt);
     if (this.bossSlowMoTimer > 0) this.bossSlowMoTimer = Math.max(0, this.bossSlowMoTimer - dt);
     if (this.feverTimer > 0) this.feverTimer = Math.max(0, this.feverTimer - dt);
+    if (this.slowMoTimer > 0) this.slowMoTimer = Math.max(0, this.slowMoTimer - dt);
+    if (this.magnetTimer > 0) this.magnetTimer = Math.max(0, this.magnetTimer - dt);
+    if (this.doubleScoreTimer > 0) this.doubleScoreTimer = Math.max(0, this.doubleScoreTimer - dt);
+    if (this.invincibleTimer > 0) this.invincibleTimer = Math.max(0, this.invincibleTimer - dt);
     const bossSlowFactor =
       this.bossSlowMoTimer > 0
         ? 0.22 + 0.78 * (1 - this.bossSlowMoTimer / BOSS_SLOWMO_DURATION)
@@ -2198,6 +2561,8 @@ export class SpaceShooterEngine {
     const timeSlow =
       this.dataVirusTimer > 0
         ? 0.05
+        : this.slowMoTimer > 0
+        ? 0.45
         : this.jetId === 'chrono' && this.specialActiveTimer > 0
         ? 0.4
         : 1.0;
@@ -2732,6 +3097,7 @@ export class SpaceShooterEngine {
               maxMultiplier: this.maxMultiplier,
               accuracy,
               victory: true,
+              unlockedBadges: Array.from(this.unlockedBadges),
             });
           }
           return;
@@ -2780,6 +3146,18 @@ export class SpaceShooterEngine {
     this.updateAreaHazards(enemyDt);
     this.updatePlayerBolts(dt);
     this.updateEnemyBolts(enemyDt);
+    this.hazardsEvents.update(
+      enemyDt,
+      dt,
+      this.sectorMode,
+      bossActive,
+      isAuthoritative,
+      this.shipX,
+      this.shipY,
+      this.shipZ,
+      this.magnetTimer > 0 ? 11.5 : 3.2,
+      this.invincibleTimer > 0 || this.invulnTimer > 0 || this.afterburnerActiveTimer > 0
+    );
     this.updateFragments(dt);
 
     if (this.coopActive) {
@@ -3258,9 +3636,12 @@ export class SpaceShooterEngine {
   }
 
   private updateEnemies(dt: number, realDt: number): void {
+    this.hideSniperAimBeams();
+    let sniperBeamIdx = 0;
     let lockedEnemy: EnemyActor | null = null;
     let bestLockDist = Infinity;
     const afterburnerActive = this.afterburnerActiveTimer > 0;
+    const blackoutActive = this.hazardsEvents.getBlackoutFactor() > 0.25;
 
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       const e = this.enemies[i];
@@ -3361,6 +3742,53 @@ export class SpaceShooterEngine {
         continue;
       }
 
+      if (e.kind === 'kamikaze') {
+        if (!e.chargeActive && e.age > 1.35 && e.z > -46) {
+          e.chargeActive = true;
+          _v1.set(this.shipX - e.x, this.shipY - e.y, this.shipZ + 8 - e.z).normalize();
+          const spd = 33;
+          e.chargeVx = _v1.x * spd;
+          e.chargeVy = _v1.y * spd;
+          e.chargeVz = _v1.z * spd;
+          this.audio.playEnemyWarning();
+        }
+        if (e.chargeActive) {
+          e.x += (e.chargeVx ?? 0) * dt;
+          e.y += (e.chargeVy ?? 0) * dt;
+          e.z += (e.chargeVz ?? 28) * dt;
+          e.rig.group.position.set(e.x, e.y, e.z);
+          e.rig.group.rotation.z += realDt * 9.5;
+          if (Math.abs(e.z - this.shipZ) < 2.3) {
+            const dxK = e.x - this.shipX;
+            const dyK = e.y - this.shipY;
+            if (dxK * dxK + dyK * dyK <= (e.radius + 1.4) ** 2) {
+              this.spawnExplosion(e.x, e.y, e.z, 22, 0xf97316, 15);
+              this.audio.playExplosion('small');
+              this.scene.remove(e.rig.group);
+              disposeObjectTree(e.rig.group);
+              this.enemies.splice(i, 1);
+              this.waveKills++;
+              if (this.afterburnerActiveTimer <= 0 && this.invulnTimer <= 0 && this.invincibleTimer <= 0) {
+                this.damagePlayer(32, { isHeavy: true, sourceX: e.x, sourceY: e.y });
+              }
+              continue;
+            }
+          }
+          if (e.z > this.shipZ + 12) {
+            this.scene.remove(e.rig.group);
+            disposeObjectTree(e.rig.group);
+            this.enemies.splice(i, 1);
+            this.waveKills++;
+            continue;
+          }
+        }
+      }
+
+      if (e.kind === 'shielded' && e.rig.shieldBubble) {
+        e.rig.shieldBubble.visible = (e.enemyShield ?? 0) > 0;
+        e.rig.shieldBubble.rotation.y += realDt * 1.4;
+      }
+
       if (afterburnerActive) {
         // Sweep enemies rapidly through the player's super-speed corridor for exciting ramming passes
         const passSpeed = e.kind === 'dreadnought' ? 20 : 31;
@@ -3368,31 +3796,62 @@ export class SpaceShooterEngine {
         if (e.z > this.shipZ + 6) {
           e.z = -68;
         }
-      } else {
-        e.z = THREE.MathUtils.damp(e.z, e.targetZ, e.kind === 'dreadnought' ? 1.6 : 2.6, dt);
+      } else if (!e.chargeActive) {
+        const approachRate = e.rearAmbush ? 3.2 : e.kind === 'dreadnought' ? 1.6 : 2.6;
+        e.z = THREE.MathUtils.damp(e.z, e.targetZ, approachRate, dt);
+        if (e.rearAmbush && e.z < -8) {
+          e.rearAmbush = false;
+        }
       }
 
-      const swayAmp = e.formationLock ? 2.5 : e.kind === 'dreadnought' ? 4.8 : e.kind === 'bomber' ? 3.5 : e.kind === 'gunship' ? 3.8 : 3.4;
-      const swayFreq = e.formationLock ? 1.05 : e.kind === 'dreadnought' ? 0.6 : e.kind === 'bomber' ? 0.75 : e.kind === 'gunship' ? 0.9 : 1.45;
-      const targetX = THREE.MathUtils.clamp(
-        e.baseX + Math.sin(e.age * swayFreq + e.phaseOffset) * swayAmp,
-        -this.boundsX,
-        this.boundsX
-      );
-      const targetY = THREE.MathUtils.clamp(
-        e.baseY + Math.cos(e.age * swayFreq * 0.8 + e.phaseOffset) * (e.formationLock ? 0.85 : 1.4),
-        -3.5,
-        5.0
-      );
-      const prevX = e.x;
-      e.x = THREE.MathUtils.damp(e.x, targetX, 3.8, dt);
-      e.y = THREE.MathUtils.damp(e.y, targetY, 3.8, dt);
+      if (!e.chargeActive) {
+        const swayAmp = e.formationLock
+          ? 2.5
+          : e.kind === 'dreadnought'
+          ? 4.8
+          : e.kind === 'bomber'
+          ? 3.5
+          : e.kind === 'gunship'
+          ? 3.8
+          : e.kind === 'split_mini'
+          ? 4.4
+          : 3.4;
+        const swayFreq = e.formationLock
+          ? 1.05
+          : e.kind === 'dreadnought'
+          ? 0.6
+          : e.kind === 'bomber'
+          ? 0.75
+          : e.kind === 'gunship'
+          ? 0.9
+          : e.kind === 'split_mini'
+          ? 2.2
+          : 1.45;
+        const targetX = THREE.MathUtils.clamp(
+          e.baseX + Math.sin(e.age * swayFreq + e.phaseOffset) * swayAmp,
+          -this.boundsX,
+          this.boundsX
+        );
+        const targetY = THREE.MathUtils.clamp(
+          e.baseY + Math.cos(e.age * swayFreq * 0.8 + e.phaseOffset) * (e.formationLock ? 0.85 : 1.4),
+          -3.5,
+          5.0
+        );
+        const prevX = e.x;
+        e.x = THREE.MathUtils.damp(e.x, targetX, 3.8, dt);
+        e.y = THREE.MathUtils.damp(e.y, targetY, 3.8, dt);
 
-      e.rig.group.position.set(e.x, e.y, e.z);
-      const distBoost = 1 + THREE.MathUtils.clamp((Math.abs(e.z - this.shipZ) - 14) / 68, 0, 0.44);
-      e.rig.group.scale.setScalar(e.rig.baseScale * distBoost);
-      e.rig.group.rotation.y = THREE.MathUtils.damp(e.rig.group.rotation.y, 0, 8, realDt);
-      e.rig.group.rotation.z = THREE.MathUtils.clamp((prevX - e.x) * 0.38, -0.45, 0.45);
+        e.rig.group.position.set(e.x, e.y, e.z);
+        const distBoost = 1 + THREE.MathUtils.clamp((Math.abs(e.z - this.shipZ) - 14) / 68, 0, 0.44);
+        e.rig.group.scale.setScalar(e.rig.baseScale * distBoost);
+        e.rig.group.rotation.y = THREE.MathUtils.damp(e.rig.group.rotation.y, 0, 8, realDt);
+        e.rig.group.rotation.z = THREE.MathUtils.clamp((prevX - e.x) * 0.38, -0.45, 0.45);
+      }
+
+      if (blackoutActive && e.pendingAttack === 'none') {
+        const coreMat = e.rig.coreMesh.material as THREE.MeshStandardMaterial;
+        coreMat.emissiveIntensity = 2.6;
+      }
 
       if (e.hitFlashTimer > 0) {
         e.hitFlashTimer -= realDt;
@@ -3476,6 +3935,18 @@ export class SpaceShooterEngine {
           const coreMat = e.rig.coreMesh.material as THREE.MeshStandardMaterial;
           coreMat.emissiveIntensity = 2.0 + Math.sin(e.age * 36) * 0.6;
 
+          if (e.kind === 'sniper' && e.pendingAttack === 'aimed' && sniperBeamIdx < 3) {
+            this.updateSniperAimBeam(
+              sniperBeamIdx++,
+              e.x,
+              e.y,
+              e.z + 1.2,
+              this.shipX,
+              this.shipY,
+              this.shipZ
+            );
+          }
+
           if (e.telegraphTimer <= 0) {
             const chosen = e.pendingAttack;
             e.pendingAttack = 'none';
@@ -3491,12 +3962,24 @@ export class SpaceShooterEngine {
           }
         }
 
-        // Special Bombs from Bombers, Gunships, and every Boss
-        if (e.kind === 'dreadnought' || e.kind === 'bomber' || (e.kind === 'gunship' && this.wave >= 2)) {
+        // Special Bombs from Bombers, Mine Layers, Gunships, and every Boss
+        if (
+          e.kind === 'dreadnought' ||
+          e.kind === 'bomber' ||
+          e.kind === 'mine_layer' ||
+          (e.kind === 'gunship' && this.wave >= 2)
+        ) {
           e.bombTimer -= dt;
           if (e.bombTimer <= 0) {
             this.launchSpecialBomb(e);
-            e.bombTimer = e.kind === 'dreadnought' ? 3.5 : e.kind === 'bomber' ? 3.8 : 5.6;
+            e.bombTimer =
+              e.kind === 'dreadnought'
+                ? 3.5
+                : e.kind === 'mine_layer'
+                ? 2.8
+                : e.kind === 'bomber'
+                ? 3.8
+                : 5.6;
           }
         }
       } else {
@@ -3762,9 +4245,17 @@ export class SpaceShooterEngine {
     let telegraphDur = 0.42;
     let nextCd = 2.5 * rateBoost;
 
-    if (e.kind === 'scout') {
+    if (e.kind === 'scout' || e.kind === 'split_mini') {
       attack = 'aimed';
       telegraphDur = 0.38;
+      nextCd = (e.kind === 'split_mini' ? 2.0 : 2.4) * rateBoost;
+    } else if (e.kind === 'sniper') {
+      attack = 'aimed';
+      telegraphDur = 0.85; // Clear aiming line telegraph before firing fast round
+      nextCd = 2.8 * rateBoost;
+    } else if (e.kind === 'shielded' || e.kind === 'mine_layer' || e.kind === 'splitter') {
+      attack = e.kind === 'splitter' ? 'spread' : 'aimed';
+      telegraphDur = 0.48;
       nextCd = 2.4 * rateBoost;
     } else if (e.kind === 'gunship') {
       const cycle: PendingAttackKind[] = ['spread', 'aimed'];
@@ -4108,6 +4599,8 @@ export class SpaceShooterEngine {
     const kinds: BombKind[] =
       e.kind === 'dreadnought'
         ? ['cluster', 'mine', 'torpedo']
+        : e.kind === 'mine_layer'
+        ? ['mine']
         : e.kind === 'bomber'
         ? ['cluster', 'mine']
         : ['torpedo'];
@@ -4417,9 +4910,27 @@ export class SpaceShooterEngine {
       this.spawnExplosion(hitX, hitY, hitZ, 3, 0x38bdf8, 6);
       return;
     }
-    e.hp -= damage;
-    e.hitFlashTimer = 0.075;
-    this.spawnExplosion(hitX, hitY, hitZ, 4, 0x4ade80, 7);
+    // Shielded enemy barrier absorbs damage before hull HP
+    if (e.enemyShield && e.enemyShield > 0) {
+      const absorbed = Math.min(e.enemyShield, damage);
+      e.enemyShield -= absorbed;
+      const overflow = damage - absorbed;
+      e.hitFlashTimer = 0.07;
+      this.spawnExplosion(hitX, hitY, hitZ, 5, 0x38bdf8, 8);
+      if (e.enemyShield <= 0 && e.rig.shieldBubble) {
+        e.rig.shieldBubble.visible = false;
+        this.spawnExplosion(e.x, e.y, e.z, 12, 0x67e8f9, 12);
+      }
+      if (overflow <= 0) {
+        this.audio.playHitConfirm();
+        return;
+      }
+      e.hp -= overflow;
+    } else {
+      e.hp -= damage;
+      e.hitFlashTimer = 0.075;
+      this.spawnExplosion(hitX, hitY, hitZ, 4, 0x4ade80, 7);
+    }
 
     if (e.hp > 0) {
       this.audio.playHitConfirm();
@@ -4435,17 +4946,20 @@ export class SpaceShooterEngine {
     this.enemies.splice(index, 1);
 
     const isBoss = e.kind === 'dreadnought';
-    const isHeavy = e.kind === 'gunship' || e.kind === 'bomber';
+    const isHeavy = e.kind === 'gunship' || e.kind === 'bomber' || e.kind === 'splitter' || e.kind === 'mine_layer';
     const isGoldenDrone = e.kind === 'golden_drone';
 
-    if (!isGoldenDrone) {
+    if (!isGoldenDrone && !e.isSplitMini) {
       this.waveKills++;
     }
     const creditedToLocal = !this.coopActive || attackerSlot === this.coopLocalSlot;
     if (creditedToLocal) {
       this.registerKillCombo(isGoldenDrone);
 
-      const scoreBonus = (this.hasMod('fragment_magnet') ? 1.25 : 1.0) * (this.feverTimer > 0 ? 1.25 : 1.0);
+      const scoreBonus =
+        (this.hasMod('fragment_magnet') ? 1.25 : 1.0) *
+        (this.feverTimer > 0 ? 1.25 : 1.0) *
+        (this.doubleScoreTimer > 0 ? 2.0 : 1.0);
       const points = Math.round(e.scoreValue * this.multiplier * scoreBonus);
       this.score += points;
       if (this.score > this.highScore) this.highScore = this.score;
@@ -4453,6 +4967,46 @@ export class SpaceShooterEngine {
       if (this.hasMod('shield_siphon')) {
         this.shield = Math.min(this.maxShield, this.shield + (isBoss ? 12 : 3));
       }
+
+      // Pack 4: mission & badge progress
+      this.advanceMission('kills', 1);
+      if (SPECIAL_ENEMY_KINDS.includes(e.kind)) {
+        this.specialKillsSeen.add(e.kind);
+        this.advanceMission('special_kills', 1);
+        if (SPECIAL_ENEMY_KINDS.every((k) => this.specialKillsSeen.has(k))) {
+          this.unlockBadge('enemy_scholar');
+        }
+      }
+      if (this.hazardsEvents.getBlackoutFactor() > 0.25) {
+        this.blackoutKillsThisEvent++;
+        if (this.blackoutKillsThisEvent >= 3) {
+          this.unlockBadge('blackout_hunter');
+        }
+      }
+      if (isBoss) {
+        this.unlockBadge('first_clear');
+        if (this.health / Math.max(1, this.maxHealth) >= 0.6) {
+          this.advanceMission('high_hull', 1);
+        }
+      }
+    }
+
+    // Splitter splits into two agile mini fighters on destruction (without inflating waveTotal)
+    if (e.kind === 'splitter' && (!this.coopActive || this.coopIsHost)) {
+      this.spawnEnemy('split_mini', {
+        baseX: THREE.MathUtils.clamp(e.x - 1.9, -this.boundsX, this.boundsX),
+        baseY: e.y + 0.5,
+        targetZ: Math.max(-28, e.z + 2),
+        spawnZ: e.z,
+        isSplitMini: true,
+      });
+      this.spawnEnemy('split_mini', {
+        baseX: THREE.MathUtils.clamp(e.x + 1.9, -this.boundsX, this.boundsX),
+        baseY: e.y - 0.5,
+        targetZ: Math.max(-28, e.z + 2),
+        spawnZ: e.z,
+        isSplitMini: true,
+      });
     }
 
     this.effects.spawnShipExplosion(
@@ -4526,6 +5080,12 @@ export class SpaceShooterEngine {
         this.spawnFragment(e.x, e.y, e.z, kind);
       }
     }
+    // Drop temporary power-up orb
+    if (!this.coopActive || this.coopIsHost) {
+      if (isBoss || isGoldenDrone || Math.random() < 0.18) {
+        this.hazardsEvents.spawnPowerUp(e.x, e.y, e.z);
+      }
+    }
   }
 
   private spawnFragment(x: number, y: number, z: number, kind: FragmentKind, forcedId?: number): void {
@@ -4594,6 +5154,7 @@ export class SpaceShooterEngine {
       sourceY?: number;
     }
   ): void {
+    if (this.invincibleTimer > 0) return;
     const isHeavy = opts?.isHeavy ?? false;
 
     this.shieldRegenDelay = isHeavy ? 4.4 : 3.2;
@@ -4698,15 +5259,16 @@ export class SpaceShooterEngine {
         maxMultiplier: this.maxMultiplier,
         accuracy,
         victory: false,
+        unlockedBadges: Array.from(this.unlockedBadges),
       });
     }
   }
 
   private updateFragments(dt: number): void {
-    const hasMagnet = this.hasMod('fragment_magnet');
-    const magnetDistSq = hasMagnet ? 120 : 36;
-    const magnetZRange = hasMagnet ? 36 : 22;
-    const magnetPull = hasMagnet ? 4.2 : 2.4;
+    const hasMagnet = this.hasMod('fragment_magnet') || this.magnetTimer > 0;
+    const magnetDistSq = this.magnetTimer > 0 ? 280 : hasMagnet ? 120 : 36;
+    const magnetZRange = this.magnetTimer > 0 ? 58 : hasMagnet ? 36 : 22;
+    const magnetPull = this.magnetTimer > 0 ? 7.4 : hasMagnet ? 4.2 : 2.4;
 
     for (let i = this.fragments.length - 1; i >= 0; i--) {
       const f = this.fragments[i];
@@ -4747,7 +5309,8 @@ export class SpaceShooterEngine {
 
   private applyFragment(kind: FragmentKind): void {
     this.audio.playPowerUp(kind);
-    const bonus = this.hasMod('fragment_magnet') ? 1.25 : 1.0;
+    this.advanceMission('pickups', 1);
+    const bonus = (this.hasMod('fragment_magnet') ? 1.25 : 1.0) * (this.doubleScoreTimer > 0 ? 2.0 : 1.0);
     this.score += Math.round(150 * this.multiplier * bonus);
 
     if (kind === 'wingman') {
@@ -4895,6 +5458,9 @@ export class SpaceShooterEngine {
     this.waveTotal = world.waveTotal;
     this.bossChasePhase = world.bossChasePhase;
     this.bossChaseTimer = world.bossChaseTimer;
+    if (world.activeEvent !== undefined || world.hazards !== undefined || world.powerUps !== undefined) {
+      this.hazardsEvents.applySync(world.activeEvent, world.hazards, world.powerUps);
+    }
 
     const incomingIds = new Set(world.enemies.map((e) => e.id));
     for (let i = this.enemies.length - 1; i >= 0; i--) {
@@ -5136,6 +5702,7 @@ export class SpaceShooterEngine {
               y: Number(f.y.toFixed(2)),
               z: Number(f.z.toFixed(2)),
             })),
+            ...this.hazardsEvents.exportSync(),
           },
         });
       }
@@ -5272,6 +5839,26 @@ export class SpaceShooterEngine {
       wingmanTimeLeft: this.wingmanTimer,
       equippedMods: [...this.equippedMods],
       radarBlips,
+      activeEvent: this.hazardsEvents.getActiveEventHud(),
+      activePowerUps: (
+        [
+          { kind: 'slow_mo' as const, timeLeft: this.slowMoTimer, maxDuration: POWERUP_SPECS.slow_mo.duration },
+          { kind: 'magnet' as const, timeLeft: this.magnetTimer, maxDuration: POWERUP_SPECS.magnet.duration },
+          {
+            kind: 'double_score' as const,
+            timeLeft: this.doubleScoreTimer,
+            maxDuration: POWERUP_SPECS.double_score.duration,
+          },
+          {
+            kind: 'invincible' as const,
+            timeLeft: this.invincibleTimer,
+            maxDuration: POWERUP_SPECS.invincible.duration,
+          },
+        ] as ActivePowerUpHud[]
+      ).filter((p) => p.timeLeft > 0),
+      levelMissions: this.levelMissions.map((m) => ({ ...m })),
+      unlockedBadges: Array.from(this.unlockedBadges),
+      blackoutActive: this.hazardsEvents.getBlackoutFactor() > 0.2,
       coop: this.coopActive
         ? {
             active: true,
@@ -5332,6 +5919,13 @@ export class SpaceShooterEngine {
     disposeObjectTree(this.playerRig.group);
 
     this.audio.dispose();
+    this.hazardsEvents.dispose();
+    for (const beam of this.sniperAimBeams) {
+      this.scene.remove(beam);
+    }
+    this.sniperAimBeams = [];
+    this.sniperAimGeo.dispose();
+    this.sniperAimMat.dispose();
     this.effects.dispose();
     this.livingEnv.dispose();
     this.environment.dispose();
