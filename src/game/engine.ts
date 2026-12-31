@@ -6,7 +6,11 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { AudioEngine } from './audio';
 import { CyberTrenchEnvironment } from './environment';
 import { LivingEnvironmentSet } from './envLiving';
-import { CinematicEffectsSystem, createInstancedLaserSheathMaterial } from './effects';
+import {
+  CinematicEffectsSystem,
+  createInstancedLaserSheathMaterial,
+  updateEffectsShaderTime,
+} from './effects';
 import { HazardsAndEventsSystem } from './hazardsAndEvents';
 import { SpecialPowersController } from './specials';
 import { PerfOverlay } from './perfOverlay';
@@ -711,6 +715,18 @@ export class SpaceShooterEngine {
       spawnExplosion: (x, y, z, count, colorHex, speed) => {
         this.spawnExplosion(x, y, z, count, colorHex, speed);
       },
+      spawnSmokeBurst: (x, y, z, count, speed, startSize, endSize, maxLife) => {
+        this.effects.spawnSmokeBurst(x, y, z, count, speed, startSize, endSize, maxLife);
+      },
+      spawnEmberPuff: (x, y, z, count, colorHex, speed, maxLife) => {
+        this.effects.spawnEmberPuff(x, y, z, count, colorHex, speed, maxLife);
+      },
+      spawnFlashBurst: (x, y, z, size, colorHex, maxLife, withShockwave) => {
+        this.effects.spawnFlashBurst(x, y, z, size, colorHex, maxLife, withShockwave);
+      },
+      triggerDynamicLight: (x, y, z, colorHex, intensity) => {
+        this.effects.triggerDynamicLight(x, y, z, colorHex, intensity);
+      },
       addCameraShake: (amt) => {
         this.cameraShake = Math.min(0.95, Math.max(this.cameraShake, amt));
       },
@@ -831,9 +847,9 @@ export class SpaceShooterEngine {
 
   private initBoltPools(): void {
     const pCount = 110;
-    const pBoltCoreGeo = new THREE.CylinderGeometry(0.032, 0.032, 4.3, 6);
+    const pBoltCoreGeo = new THREE.CylinderGeometry(0.022, 0.022, 4.3, 6);
     pBoltCoreGeo.rotateX(Math.PI / 2);
-    const pBoltSheathGeo = new THREE.CylinderGeometry(0.095, 0.095, 4.9, 8);
+    const pBoltSheathGeo = new THREE.CylinderGeometry(0.135, 0.135, 5.1, 8);
     pBoltSheathGeo.rotateX(Math.PI / 2);
     this.playerBoltOpacityAttr = new THREE.InstancedBufferAttribute(new Float32Array(pCount), 1);
     pBoltSheathGeo.setAttribute('aOpacity', this.playerBoltOpacityAttr);
@@ -1112,6 +1128,7 @@ export class SpaceShooterEngine {
     this.renderer.shadowMap.needsUpdate = true;
     this.lightRig.applyQuality(tier, this.isSoftwareGl);
     this.effects.setQuality(tier);
+    this.specialsController?.setQuality(tier);
     this.environment.setQuality(tier);
     this.livingEnv.setQuality(tier);
     applyPbrShadowFlags(this.playerRig.group, highGpu, true);
@@ -2613,7 +2630,9 @@ export class SpaceShooterEngine {
         : 1.0;
     this.updateParticles(dt * particleSlowFactor);
 
-    updateShipShaderTime(performance.now() * 0.001);
+    const nowSec = performance.now() * 0.001;
+    updateShipShaderTime(nowSec);
+    updateEffectsShaderTime(nowSec);
 
     this.updateAutoQuality(rawDt);
 
@@ -4834,9 +4853,21 @@ export class SpaceShooterEngine {
 
       if (b.isMissile) {
         b.trailAccum += dt;
-        if (b.trailAccum >= 0.032) {
+        if (b.trailAccum >= 0.028) {
           b.trailAccum = 0;
-          this.spawnTrailParticle(b.x, b.y, b.z + 0.4, 0, 0, 12, b.colorHex, 0.72);
+          // Bright rocket motor flame right behind the nozzle
+          this.spawnTrailParticle(b.x, b.y, b.z + 0.42, 0, 0, 14, 0xffb347, 0.78);
+          // Billowing exhaust smoke trail trailing farther aft
+          this.effects.spawnSmokeTrailPuff(
+            b.x,
+            b.y,
+            b.z + 0.85,
+            (Math.random() - 0.5) * 1.2,
+            (Math.random() - 0.5) * 1.2,
+            8,
+            0.9,
+            0.34
+          );
         }
       }
 
@@ -4860,7 +4891,7 @@ export class SpaceShooterEngine {
           b.active = false;
           this.shotsHit++;
           bomb.hp -= b.damage;
-          this.spawnExplosion(bomb.x, bomb.y, bomb.z, 5, 0xfbbf24, 8);
+          this.effects.spawnLaserImpact(bomb.x, bomb.y, bomb.z, 0xfbbf24, b.isMissile);
           if (bomb.hp <= 0) {
             this.score += 180 * this.multiplier;
             this.spawnExplosion(bomb.x, bomb.y, bomb.z, 14, 0xff7b1c, 12);
@@ -4909,7 +4940,7 @@ export class SpaceShooterEngine {
         if (dx * dx + dy * dy + dz * dz <= hitR * hitR) {
           b.active = false;
           if (b.visualOnly) {
-            this.spawnExplosion(b.x, b.y, b.z, 4, b.colorHex, 7);
+            this.effects.spawnLaserImpact(b.x, b.y, b.z, b.colorHex, b.isMissile);
             break;
           }
           this.shotsHit++;
@@ -4918,7 +4949,7 @@ export class SpaceShooterEngine {
           }
           if (this.coopActive && !this.coopIsHost) {
             e.hitFlashTimer = 0.075;
-            this.spawnExplosion(b.x, b.y, b.z, 4, 0x4ade80, 7);
+            this.effects.spawnLaserImpact(b.x, b.y, b.z, b.colorHex, b.isMissile);
             this.audio.playHitConfirm();
             this.callbacks.onCoopSend?.({
               type: 'coop:damage_enemy',
@@ -4966,7 +4997,7 @@ export class SpaceShooterEngine {
     const e = this.enemies[index];
     if (!e) return;
     if (this.bossChasePhase !== 'none' && e.kind === 'dreadnought') {
-      this.spawnExplosion(hitX, hitY, hitZ, 3, 0x38bdf8, 6);
+      this.effects.spawnLaserImpact(hitX, hitY, hitZ, 0x38bdf8, false);
       return;
     }
     const isBossHit = e.kind === 'dreadnought';
@@ -4976,7 +5007,7 @@ export class SpaceShooterEngine {
       e.enemyShield -= absorbed;
       const overflow = damage - absorbed;
       e.hitFlashTimer = 0.07;
-      this.spawnExplosion(hitX, hitY, hitZ, 5, 0x38bdf8, 8);
+      this.effects.spawnLaserImpact(hitX, hitY, hitZ, 0x38bdf8, false);
       if (e.enemyShield <= 0 && e.rig.shieldBubble) {
         e.rig.shieldBubble.visible = false;
         this.spawnExplosion(e.x, e.y, e.z, 12, 0x67e8f9, 12);
@@ -4989,7 +5020,7 @@ export class SpaceShooterEngine {
     } else {
       e.hp -= damage;
       e.hitFlashTimer = 0.075;
-      this.spawnExplosion(hitX, hitY, hitZ, 4, 0x4ade80, 7);
+      this.effects.spawnLaserImpact(hitX, hitY, hitZ, 0x4ade80, false);
     }
 
     // Charge special meter from boss damage (never from special-origin damage)

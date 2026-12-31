@@ -248,13 +248,18 @@ function createShockwaveTexture(): THREE.CanvasTexture {
       const nx = (px / (size - 1)) * 2 - 1;
       const ny = (py / (size - 1)) * 2 - 1;
       const dist = Math.hypot(nx, ny);
-      const ring = Math.exp(-Math.pow((dist - 0.78) / 0.085, 2));
-      const innerHaze = Math.max(0, 1 - Math.abs(dist - 0.68) / 0.25) * 0.22;
-      const alpha = Math.min(1, ring + innerHaze);
+      const n1 = fbm2(nx * 3.1 + 2.4, ny * 3.1 + 6.7, 71.3, 4);
+      const n2 = fbm2(nx * 6.4 + 4.1, ny * 6.4 + 1.9, 93.1, 3);
+      const warp = dist + (n1 - 0.5) * 0.14;
+      // Soft turbulent condensation wave instead of a crisp hard flat ring
+      const outerWave = Math.exp(-Math.pow((warp - 0.72) / 0.14, 2)) * (0.55 + n2 * 0.55);
+      const innerWash = Math.max(0, 1 - Math.abs(warp - 0.55) / 0.34) * (0.16 + n1 * 0.18);
+      const edgeMask = Math.max(0, Math.min(1, (0.98 - dist) / 0.12));
+      const alpha = Math.min(1, (outerWave + innerWash) * edgeMask);
       const idx = (py * size + px) * 4;
       data[idx] = 255;
-      data[idx + 1] = 242;
-      data[idx + 2] = 215;
+      data[idx + 1] = Math.round(234 + n2 * 18);
+      data[idx + 2] = Math.round(198 + n1 * 32);
       data[idx + 3] = Math.round(alpha * 255);
     }
   }
@@ -382,6 +387,7 @@ export function createInstancedLaserSheathMaterial(axialPower = 1.6): THREE.Shad
   return new THREE.ShaderMaterial({
     uniforms: {
       uAxialPower: { value: axialPower },
+      uTime: SHARED_VFX_TIME_UNIFORM,
     },
     vertexShader: /* glsl */ `
       attribute float aOpacity;
@@ -390,6 +396,7 @@ export function createInstancedLaserSheathMaterial(axialPower = 1.6): THREE.Shad
       varying vec3 vViewPos;
       varying vec3 vColor;
       varying float vOpacity;
+      varying float vSeed;
       void main() {
         vUv = uv;
         vOpacity = aOpacity;
@@ -401,6 +408,9 @@ export function createInstancedLaserSheathMaterial(axialPower = 1.6): THREE.Shad
         mat4 mMat = modelMatrix;
         #ifdef USE_INSTANCING
           mMat = mMat * instanceMatrix;
+          vSeed = mMat[3].x * 0.73 + mMat[3].z * 0.31;
+        #else
+          vSeed = 0.0;
         #endif
         vec4 mvPos = viewMatrix * mMat * vec4(position, 1.0);
         vViewPos = -mvPos.xyz;
@@ -411,19 +421,26 @@ export function createInstancedLaserSheathMaterial(axialPower = 1.6): THREE.Shad
     `,
     fragmentShader: /* glsl */ `
       uniform float uAxialPower;
+      uniform float uTime;
       varying vec2 vUv;
       varying vec3 vNormal;
       varying vec3 vViewPos;
       varying vec3 vColor;
       varying float vOpacity;
+      varying float vSeed;
       void main() {
         float ndv = abs(dot(normalize(vNormal), normalize(vViewPos)));
-        float radial = pow(ndv, 1.75);
+        // Soft luminous falloff + razor hot center filament
+        float halo = pow(ndv, 2.2);
+        float core = pow(ndv, 6.0);
         float axial = sin(clamp(vUv.y, 0.0, 1.0) * 3.14159265);
         axial = pow(max(axial, 0.0), uAxialPower);
-        float a = radial * axial * vOpacity;
-        if (a < 0.01) discard;
-        vec3 col = mix(vColor, vec3(1.0, 1.0, 1.0), radial * radial * 0.42);
+        // Subtle high-frequency energy flicker along bolt length
+        float ripple = 0.86 + 0.14 * sin(vUv.y * 22.0 - uTime * 48.0 + vSeed);
+        float pulse = 0.9 + 0.1 * sin(uTime * 64.0 + vSeed * 5.0);
+        float a = (halo * 0.72 + core * 0.55) * axial * vOpacity * pulse;
+        if (a < 0.008) discard;
+        vec3 col = mix(vColor * 1.15, vec3(1.0, 0.99, 0.96), clamp(core * 0.92 + halo * 0.28, 0.0, 1.0)) * ripple;
         gl_FragColor = vec4(col * 1.25, a);
       }
     `,
@@ -432,6 +449,12 @@ export function createInstancedLaserSheathMaterial(axialPower = 1.6): THREE.Shad
     blending: THREE.AdditiveBlending,
     side: THREE.FrontSide,
   });
+}
+
+const SHARED_VFX_TIME_UNIFORM = { value: 0 };
+
+export function updateEffectsShaderTime(elapsedSeconds: number): void {
+  SHARED_VFX_TIME_UNIFORM.value = elapsedSeconds;
 }
 
 export class CinematicEffectsSystem {
@@ -472,6 +495,8 @@ export class CinematicEffectsSystem {
 
   private flashLight: THREE.PointLight;
   private flashIntensity = 0;
+  private impactLight: THREE.PointLight;
+  private impactLightIntensity = 0;
 
   private fireDirty = false;
   private smokeDirty = false;
@@ -582,8 +607,14 @@ export class CinematicEffectsSystem {
     this.flashLight = new THREE.PointLight(0xffa44a, 0, 44, 1.8);
     this.flashLight.castShadow = false;
     this.flashLight.visible = true;
+    this.impactLight = new THREE.PointLight(0xffffff, 0, 18, 2.0);
+    this.impactLight.castShadow = false;
+    this.impactLight.visible = true;
     if (quality === 'high') {
       this.scene.add(this.flashLight);
+      this.scene.add(this.impactLight);
+    } else if (quality === 'medium') {
+      this.scene.add(this.impactLight);
     }
   }
 
@@ -612,15 +643,160 @@ export class CinematicEffectsSystem {
     this.quality = quality;
     if (quality === 'high') {
       if (!this.flashLight.parent) this.scene.add(this.flashLight);
-    } else {
+      if (!this.impactLight.parent) this.scene.add(this.impactLight);
+    } else if (quality === 'medium') {
       this.flashIntensity = 0;
       this.flashLight.intensity = 0;
       if (this.flashLight.parent) this.scene.remove(this.flashLight);
+      if (!this.impactLight.parent) this.scene.add(this.impactLight);
+    } else {
+      this.flashIntensity = 0;
+      this.flashLight.intensity = 0;
+      this.impactLightIntensity = 0;
+      this.impactLight.intensity = 0;
+      if (this.flashLight.parent) this.scene.remove(this.flashLight);
+      if (this.impactLight.parent) this.scene.remove(this.impactLight);
     }
   }
 
   private densityScale(): number {
-    return this.quality === 'high' ? 1.0 : this.quality === 'medium' ? 0.72 : 0.45;
+    return this.quality === 'high' ? 1.0 : this.quality === 'medium' ? 0.68 : 0.38;
+  }
+
+  /**
+   * Brief surface light & directional sparks where a laser or missile hits metal/shields.
+   */
+  public spawnLaserImpact(
+    x: number,
+    y: number,
+    z: number,
+    hexColor: number,
+    isHeavy = false
+  ): void {
+    const scale = this.densityScale();
+    this.spawnSparks(
+      x,
+      y,
+      z,
+      Math.max(2, Math.round((isHeavy ? 9 : 4) * scale)),
+      isHeavy ? 0xffe4b5 : hexColor,
+      isHeavy ? 18 : 13,
+      isHeavy ? 0.34 : 0.22
+    );
+    this.spawnFirePuffs(
+      x,
+      y,
+      z,
+      1,
+      hexColor,
+      1.6,
+      isHeavy ? 0.72 : 0.42,
+      isHeavy ? 1.9 : 1.05,
+      isHeavy ? 0.19 : 0.12,
+      isHeavy,
+      isHeavy ? 0.9 : 0.72
+    );
+    if (this.quality !== 'low') {
+      this.impactLight.position.set(x, y, z + 0.35);
+      this.impactLight.color.setHex(hexColor);
+      this.impactLightIntensity = Math.max(this.impactLightIntensity, isHeavy ? 11 : 5.5);
+      this.impactLight.intensity = this.impactLightIntensity;
+    }
+  }
+
+  /**
+   * Realistic billowing missile smoke trail puff (gray-white exhaust condensation).
+   */
+  public spawnSmokeTrailPuff(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    size = 0.85,
+    peakAlpha = 0.34
+  ): void {
+    if (this.quality === 'low' && Math.random() > 0.45) return;
+    for (const p of this.smokePool) {
+      if (p.active) continue;
+      p.active = true;
+      p.x = x + (Math.random() - 0.5) * 0.18;
+      p.y = y + (Math.random() - 0.5) * 0.18;
+      p.z = z + (Math.random() - 0.5) * 0.18;
+      p.vx = vx + (Math.random() - 0.5) * 0.8;
+      p.vy = vy + (Math.random() - 0.5) * 0.8 + 0.35;
+      p.vz = vz;
+      p.maxLife = 0.42 + Math.random() * 0.24;
+      p.life = p.maxLife;
+      p.startSize = size * 0.55;
+      p.endSize = size * 1.9;
+      p.rot = Math.random() * Math.PI * 2;
+      p.rotSpeed = (Math.random() - 0.5) * 1.8;
+      p.baseGray = 0.42 + Math.random() * 0.18;
+      p.peakAlpha = peakAlpha;
+      this.smokeDirty = true;
+      return;
+    }
+  }
+
+  /**
+   * Soft luminous flash puff + optional shockwave for weapon charge-ups and detonations.
+   */
+  public spawnFlashBurst(
+    x: number,
+    y: number,
+    z: number,
+    size: number,
+    hexColor: number,
+    maxLife = 0.16,
+    withShockwave = false
+  ): void {
+    this.spawnFirePuffs(x, y, z, 1, 0xfffdf5, 0.2, size * 0.85, size * 1.65, maxLife, true, 1.0);
+    if (withShockwave) {
+      this.spawnShockwave(x, y, z, size * 0.35, size * 3.8, Math.max(0.28, maxLife * 2.6), hexColor);
+    }
+    this.triggerFlash(x, y, z, hexColor, Math.min(28, 9 + size * 2.5));
+  }
+
+  /**
+   * Drifting hot sparks / embers for lingering Supernova & detonation trails.
+   */
+  public spawnEmberPuff(
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    hexColor: number,
+    speed = 11,
+    maxLife = 0.72
+  ): void {
+    const scale = this.densityScale();
+    this.spawnSparks(x, y, z, Math.max(1, Math.round(count * scale)), hexColor, speed, maxLife);
+  }
+
+  /**
+   * Public wrapper for triggering the reusable explosion/special dynamic point light.
+   */
+  public triggerDynamicLight(x: number, y: number, z: number, hexColor: number, intensity: number): void {
+    this.triggerFlash(x, y, z, hexColor, intensity);
+  }
+
+  /**
+   * Public smoke plume helper for specials & heavy burns.
+   */
+  public spawnSmokeBurst(
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    speed = 4.5,
+    startSize = 1.0,
+    endSize = 3.2,
+    maxLife = 0.95
+  ): void {
+    const scale = this.densityScale();
+    this.spawnSmokePuffs(x, y, z, Math.max(1, Math.round(count * scale)), speed, startSize, endSize, maxLife);
   }
 
   public spawnTrailPuff(
@@ -738,15 +914,28 @@ export class CinematicEffectsSystem {
     const warm = isWarmColor(hexColor);
     const r = Math.max(0.7, radiusScale);
 
+    // 0. Blinding brief initial detonation flash
+    this.spawnFirePuffs(
+      x, y, z,
+      isBoss ? 2 : 1,
+      0xfffdf2,
+      0.5,
+      1.65 * r,
+      (isBoss ? 6.8 : 3.2) * r,
+      isBoss ? 0.19 : 0.11,
+      true,
+      1.0
+    );
+
     // 1. Bright core fireball + surrounding rolling flame puffs
     this.spawnFirePuffs(
       x, y, z,
-      Math.max(4, Math.round((isBoss ? 22 : 10) * scale)),
-      warm ? 0xffaa33 : hexColor,
-      (isBoss ? 9.5 : 5.5) * r,
-      1.1 * r,
-      (isBoss ? 6.2 : 3.4) * r,
-      isBoss ? 0.72 : 0.44,
+      Math.max(4, Math.round((isBoss ? 24 : 11) * scale)),
+      warm ? 0xffa833 : hexColor,
+      (isBoss ? 9.8 : 5.8) * r,
+      1.15 * r,
+      (isBoss ? 6.4 : 3.6) * r,
+      isBoss ? 0.76 : 0.48,
       warm,
       1.0
     );
@@ -754,41 +943,41 @@ export class CinematicEffectsSystem {
     // 2. Billowing dark smoke plumes for physical weight & contrast
     this.spawnSmokePuffs(
       x, y, z,
-      Math.max(3, Math.round((isBoss ? 18 : 8) * scale)),
-      (isBoss ? 7.0 : 4.2) * r,
-      1.25 * r,
-      (isBoss ? 7.5 : 4.1) * r,
-      isBoss ? 1.35 : 0.92
+      Math.max(3, Math.round((isBoss ? 20 : 9) * scale)),
+      (isBoss ? 7.2 : 4.4) * r,
+      1.3 * r,
+      (isBoss ? 7.8 : 4.3) * r,
+      isBoss ? 1.45 : 0.98
     );
 
     // 3. Fast hot sparks shooting outward
     this.spawnSparks(
       x, y, z,
-      Math.max(6, Math.round((isBoss ? 36 : 16) * scale)),
+      Math.max(6, Math.round((isBoss ? 40 : 18) * scale)),
       warm ? 0xffdf99 : hexColor,
-      (isBoss ? 32 : 20) * Math.min(1.5, r),
-      isBoss ? 0.75 : 0.5
+      (isBoss ? 34 : 22) * Math.min(1.5, r),
+      isBoss ? 0.82 : 0.54
     );
 
     // 4. Tumbling lit metal hull fragments
     this.spawnDebris(
       x, y, z,
-      Math.max(3, Math.round((isBoss ? 18 : 7) * scale)),
-      (isBoss ? 19 : 13) * Math.min(1.5, r),
-      isBoss ? 1.45 : 1.0
+      Math.max(3, Math.round((isBoss ? 20 : 8) * scale)),
+      (isBoss ? 20 : 14) * Math.min(1.5, r),
+      isBoss ? 1.5 : 1.05
     );
 
-    // 5. Thin expanding blast shockwave ring
+    // 5. Soft turbulent expanding blast shockwave
     this.spawnShockwave(
       x, y, z,
-      0.8 * r,
-      (isBoss ? 16 : 6.2) * r,
-      isBoss ? 0.55 : 0.34,
-      warm ? 0xffcc88 : hexColor
+      0.75 * r,
+      (isBoss ? 17 : 6.8) * r,
+      isBoss ? 0.62 : 0.38,
+      warm ? 0xffd092 : hexColor
     );
 
     // 6. Dynamic brief light flash illuminating metal trench walls & nearby ships
-    this.triggerFlash(x, y, z, warm ? 0xffa44a : hexColor, isBoss ? 24 : 11);
+    this.triggerFlash(x, y, z, warm ? 0xffa44a : hexColor, isBoss ? 26 : 13);
   }
 
   private triggerFlash(x: number, y: number, z: number, hexColor: number, intensity: number): void {
@@ -981,13 +1170,22 @@ export class CinematicEffectsSystem {
   }
 
   public update(dt: number, camera: THREE.Camera): void {
-    // Update dynamic flash point light
+    // Update dynamic explosion flash point light
     if (this.flashIntensity > 0.02) {
-      this.flashIntensity *= Math.exp(-13 * dt);
+      this.flashIntensity *= Math.exp(-12.5 * dt);
       this.flashLight.intensity = this.flashIntensity;
     } else if (this.flashLight.intensity !== 0) {
       this.flashIntensity = 0;
       this.flashLight.intensity = 0;
+    }
+
+    // Update dynamic laser impact point light (fast crisp flicker-out)
+    if (this.impactLightIntensity > 0.02) {
+      this.impactLightIntensity *= Math.exp(-26 * dt);
+      this.impactLight.intensity = this.impactLightIntensity;
+    } else if (this.impactLight.intensity !== 0) {
+      this.impactLightIntensity = 0;
+      this.impactLight.intensity = 0;
     }
 
     camera.getWorldPosition(_camPos);
@@ -1252,6 +1450,7 @@ export class CinematicEffectsSystem {
     this.scene.remove(this.shockwaveMesh);
     this.scene.remove(this.debrisMesh);
     this.scene.remove(this.flashLight);
+    this.scene.remove(this.impactLight);
 
     this.fireMesh.geometry.dispose();
     this.smokeMesh.geometry.dispose();

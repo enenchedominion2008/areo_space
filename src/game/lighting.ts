@@ -100,23 +100,52 @@ export function createSpaceEnvironmentMap(renderer: THREE.WebGLRenderer): THREE.
   envScene.add(rimStrip);
 
   // Subtle warm opposing edge strip for cockpit glass & flank contours
-  const flankGeo = track(new THREE.PlaneGeometry(20, 6));
+  const flankGeo = track(new THREE.PlaneGeometry(24, 7));
   const flankMat = track(
     new THREE.MeshBasicMaterial({
-      color: 0xffe4c4,
+      color: 0xffebd2,
       transparent: true,
-      opacity: 0.48,
+      opacity: 0.68,
       side: THREE.DoubleSide,
     })
   );
   const flank = new THREE.Mesh(flankGeo, flankMat);
-  flank.position.set(28, 4, -8);
+  flank.position.set(28, 6, -6);
   flank.lookAt(0, 0, 0);
   envScene.add(flank);
 
+  // Crisp metallic horizon band so tapered wings & beveled fuselage catch sweeping reflections
+  const horizonBandGeo = track(new THREE.CylinderGeometry(52, 52, 5.5, 48, 1, true));
+  const horizonBandMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0x6ea4d8,
+      transparent: true,
+      opacity: 0.34,
+      side: THREE.BackSide,
+    })
+  );
+  const horizonBand = new THREE.Mesh(horizonBandGeo, horizonBandMat);
+  horizonBand.position.set(0, -1.5, 0);
+  envScene.add(horizonBand);
+
+  // Overhead studio-like narrow specular bar to make beveled leading edges gleam
+  const topBarGeo = track(new THREE.PlaneGeometry(42, 4.5));
+  const topBarMat = track(
+    new THREE.MeshBasicMaterial({
+      color: 0xe6f2ff,
+      transparent: true,
+      opacity: 0.82,
+      side: THREE.DoubleSide,
+    })
+  );
+  const topBar = new THREE.Mesh(topBarGeo, topBarMat);
+  topBar.position.set(0, 32, 6);
+  topBar.lookAt(0, 0, 0);
+  envScene.add(topBar);
+
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
-  const envTarget = pmrem.fromScene(envScene, 0.03);
+  const envTarget = pmrem.fromScene(envScene, 0.022);
   pmrem.dispose();
 
   for (const item of disposables) {
