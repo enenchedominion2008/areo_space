@@ -69,11 +69,11 @@ export const GameHud: React.FC<GameHudProps> = ({
   const shieldPct = Math.max(0, Math.min(100, (hud.shield / Math.max(1, hud.maxShield)) * 100));
   const healthPct = Math.max(0, Math.min(100, (hud.health / Math.max(1, hud.maxHealth)) * 100));
 
-  const specialReady = hud.specialCooldown <= 0;
-  const specialPct =
-    hud.specialMaxCooldown > 0
-      ? Math.max(0, Math.min(100, (1 - hud.specialCooldown / hud.specialMaxCooldown) * 100))
-      : 100;
+  const specialPct = Math.max(0, Math.min(100, hud.specialCharge ?? 100));
+  const specialReady = specialPct >= 100 && hud.specialActiveTimer <= 0;
+
+  const specialFx = hud.specialScreenFx ?? null;
+  const specialFxStrength = Math.max(0, Math.min(1, hud.specialFxStrength ?? 0));
 
   const afterburnerActive = hud.afterburnerActiveTimer > 0;
   const afterburnerReady = hud.afterburnerCooldown <= 0 && !afterburnerActive;
@@ -155,7 +155,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           }}
         />
       )}
-      {hud.feverActive && hud.hitFlash <= 0.03 && (
+      {hud.feverActive && hud.hitFlash <= 0.03 && !specialFx && (
         <div
           className="fixed inset-0 pointer-events-none"
           style={{
@@ -164,6 +164,56 @@ export const GameHud: React.FC<GameHudProps> = ({
           }}
         />
       )}
+      {specialFx && specialFxStrength > 0.02 && (() => {
+        const a = specialFxStrength;
+        let bg = 'none';
+        let shadow = 'none';
+        let borderColor = 'transparent';
+        if (specialFx === 'vanguard') {
+          bg = `radial-gradient(circle at 50% 60%, rgba(251, 146, 60, ${(a * 0.16).toFixed(3)}), transparent 62%)`;
+          shadow = `inset 0 0 110px rgba(249, 115, 22, ${(a * 0.55).toFixed(3)})`;
+          borderColor = `rgba(253, 186, 116, ${(a * 0.72).toFixed(3)})`;
+        } else if (specialFx === 'phantom') {
+          bg = `radial-gradient(circle at 50% 50%, transparent 45%, rgba(6, 78, 120, ${(a * 0.36).toFixed(3)}) 100%)`;
+          shadow = `inset 0 0 120px rgba(56, 189, 248, ${(a * 0.42).toFixed(3)})`;
+          borderColor = `rgba(125, 211, 252, ${(a * 0.58).toFixed(3)})`;
+        } else if (specialFx === 'valkyrie') {
+          bg = `radial-gradient(circle at 50% 20%, rgba(251, 191, 36, ${(a * 0.18).toFixed(3)}), transparent 55%)`;
+          shadow = `inset 0 0 100px rgba(245, 158, 11, ${(a * 0.5).toFixed(3)})`;
+          borderColor = `rgba(253, 224, 71, ${(a * 0.65).toFixed(3)})`;
+        } else if (specialFx === 'chrono') {
+          bg = `radial-gradient(circle at 50% 50%, rgba(165, 243, 252, ${(a * 0.08).toFixed(3)}) 25%, rgba(14, 116, 144, ${(a * 0.36).toFixed(3)}) 100%)`;
+          shadow = `inset 0 0 125px rgba(34, 211, 238, ${(a * 0.58).toFixed(3)})`;
+          borderColor = `rgba(165, 243, 252, ${(a * 0.8).toFixed(3)})`;
+        } else if (specialFx === 'cyber_kitsune') {
+          bg = `radial-gradient(circle at 50% 50%, transparent 40%, rgba(244, 63, 94, ${(a * 0.28).toFixed(3)}) 100%)`;
+          shadow = `inset 0 0 120px rgba(251, 113, 133, ${(a * 0.56).toFixed(3)})`;
+          borderColor = `rgba(253, 164, 175, ${(a * 0.72).toFixed(3)})`;
+        } else if (specialFx === 'ronin_x') {
+          bg = `linear-gradient(90deg, transparent 35%, rgba(217, 249, 157, ${(a * 0.22).toFixed(3)}) 50%, transparent 65%)`;
+          shadow = `inset 0 0 140px rgba(163, 230, 53, ${(a * 0.68).toFixed(3)})`;
+          borderColor = `rgba(236, 252, 203, ${(a * 0.85).toFixed(3)})`;
+        } else if (specialFx === 'netrunner') {
+          bg = `radial-gradient(circle at 50% 50%, rgba(217, 70, 239, ${(a * 0.08).toFixed(3)}) 30%, rgba(134, 25, 143, ${(a * 0.28).toFixed(3)}) 100%)`;
+          shadow = `inset 0 0 115px rgba(232, 121, 249, ${(a * 0.56).toFixed(3)})`;
+          borderColor = `rgba(103, 232, 249, ${(a * 0.72).toFixed(3)})`;
+        } else if (specialFx === 'shogun_mk9') {
+          bg = `radial-gradient(circle at 50% 50%, transparent 42%, rgba(180, 83, 9, ${(a * 0.3).toFixed(3)}) 100%)`;
+          shadow = `inset 0 0 125px rgba(250, 204, 21, ${(a * 0.62).toFixed(3)})`;
+          borderColor = `rgba(254, 240, 138, ${(a * 0.82).toFixed(3)})`;
+        }
+        return (
+          <div
+            className="fixed inset-0 pointer-events-none transition-opacity duration-100"
+            style={{
+              backgroundImage: bg,
+              boxShadow: shadow,
+              border: `2px solid ${borderColor}`,
+              willChange: 'opacity',
+            }}
+          />
+        );
+      })()}
       {/* Top Perimeter */}
       <div className="absolute top-0 inset-x-0 flex items-start justify-between gap-2 sm:gap-4 p-2 pt-[max(0.5rem,env(safe-area-inset-top))] pl-[max(0.625rem,env(safe-area-inset-left))] pr-[max(0.625rem,env(safe-area-inset-right))] sm:p-4">
         {/* Top-Left: Primary Score & Optional Co-Op Partner Telemetry */}
@@ -866,7 +916,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     ? `${hud.specialActiveTimer.toFixed(1)}s`
                     : specialReady
                     ? 'POWER'
-                    : `${Math.ceil(hud.specialCooldown)}s`}
+                    : `${Math.floor(specialPct)}%`}
                 </span>
                 {!touchMode && (
                   <span className="relative z-10 text-[7px] text-fuchsia-200/85 leading-none mt-0.5">[Q]</span>

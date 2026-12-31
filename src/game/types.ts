@@ -464,10 +464,10 @@ export const JETS: Record<JetId, JetSpec> = {
     hullBonus: 0,
     shieldBonus: 0,
     damageMult: 1.0,
-    specialName: 'HYPER OVERDRIVE',
-    specialDesc: '2x fire rate, quad overdrive + wing lasers, +25% boost speed & +20 shield for 5s.',
-    specialCooldown: 11,
-    specialDuration: 5,
+    specialName: 'SUPERNOVA',
+    specialDesc: 'Six giant plasma lasers sweep across the entire screen for 6s, obliterating enemies & incoming fire (max 25% boss HP).',
+    specialCooldown: 14,
+    specialDuration: 6.0,
   },
   phantom: {
     id: 'phantom',
@@ -480,10 +480,10 @@ export const JETS: Record<JetId, JetSpec> = {
     hullBonus: -10,
     shieldBonus: 20,
     damageMult: 0.95,
-    specialName: 'EMP GHOST CLOAK',
-    specialDesc: 'Clears all enemy bolts/bombs, damages hostiles & grants 3s invulnerable speed cloak.',
-    specialCooldown: 12,
-    specialDuration: 3.0,
+    specialName: 'SHADOW ARMY',
+    specialDesc: 'Phase untouchable for 6s while 4 glowing ghost copies fight beside you with synchronized homing salvos (max 25% boss HP).',
+    specialCooldown: 14,
+    specialDuration: 6.0,
   },
   valkyrie: {
     id: 'valkyrie',
@@ -496,10 +496,10 @@ export const JETS: Record<JetId, JetSpec> = {
     hullBonus: 35,
     shieldBonus: 15,
     damageMult: 1.2,
-    specialName: 'SIEGE SALVO',
-    specialDesc: 'Fires 12 homing warheads, restores +25 shield & boosts weapon power +40% for 3.5s.',
-    specialCooldown: 10,
-    specialDuration: 3.5,
+    specialName: 'ORBITAL STRIKE',
+    specialDesc: 'Calls down a rain of orbital missiles & giant sky beams that destroy all normal enemies on screen (max 25% boss HP).',
+    specialCooldown: 14,
+    specialDuration: 4.5,
   },
   chrono: {
     id: 'chrono',
@@ -512,10 +512,10 @@ export const JETS: Record<JetId, JetSpec> = {
     hullBonus: 10,
     shieldBonus: 35,
     damageMult: 1.05,
-    specialName: 'AEGIS TIME-FIELD',
-    specialDesc: 'Invulnerability, +50 shield, +35% fire rate & slows enemies/bombs by 60% for 5s.',
-    specialCooldown: 13,
-    specialDuration: 5,
+    specialName: 'TIME STOP',
+    specialDesc: 'Freezes all enemies, bullets, bombs & sector hazards solid for 5s while you keep moving and shooting freely.',
+    specialCooldown: 15,
+    specialDuration: 5.0,
   },
   cyber_kitsune: {
     id: 'cyber_kitsune',
@@ -528,10 +528,10 @@ export const JETS: Record<JetId, JetSpec> = {
     hullBonus: 0,
     shieldBonus: 15,
     damageMult: 1.12,
-    specialName: 'FOXFIRE BLADE',
-    specialDesc: '8 piercing cyber-slashes, 3s phase invulnerability, speed boost & foxfire seekers.',
-    specialCooldown: 10,
-    specialDuration: 3.0,
+    specialName: 'NINE-TAIL FURY',
+    specialDesc: 'Transforms into an untouchable fire fox that dashes rapidly between enemies, slicing them apart for 5s (max 25% boss HP).',
+    specialCooldown: 14,
+    specialDuration: 5.0,
   },
   ronin_x: {
     id: 'ronin_x',
@@ -544,10 +544,10 @@ export const JETS: Record<JetId, JetSpec> = {
     hullBonus: 15,
     shieldBonus: 0,
     damageMult: 1.18,
-    specialName: 'NITRO RAILGUN',
-    specialDesc: '2.6x railgun damage, +30% fire rate, twin rail beams & +25% nitro speed for 5s.',
-    specialCooldown: 12,
-    specialDuration: 5.0,
+    specialName: 'PLANET BREAKER',
+    specialDesc: 'Fires a colossal screen-wide railgun beam for 4.5s that erases every enemy, bullet & bomb in its path (max 25% boss HP).',
+    specialCooldown: 14,
+    specialDuration: 4.5,
   },
   netrunner: {
     id: 'netrunner',
@@ -560,10 +560,10 @@ export const JETS: Record<JetId, JetSpec> = {
     hullBonus: 5,
     shieldBonus: 25,
     damageMult: 1.08,
-    specialName: 'DATA SIPHON SWARM',
-    specialDesc: 'Freezes enemies 4s, clears bolts/bombs, deals shock damage & siphons up to +40 shield.',
-    specialCooldown: 12,
-    specialDuration: 4.0,
+    specialName: 'MIND HACK',
+    specialDesc: 'Overrides enemy AI for 6s — hostiles switch sides and blast each other while clearing incoming shots (max 25% boss HP).',
+    specialCooldown: 15,
+    specialDuration: 6.0,
   },
   shogun_mk9: {
     id: 'shogun_mk9',
@@ -576,9 +576,9 @@ export const JETS: Record<JetId, JetSpec> = {
     hullBonus: 40,
     shieldBonus: 30,
     damageMult: 1.25,
-    specialName: 'SHOGUN MATRIX',
-    specialDesc: 'Dual golden seeker drones for 6.5s, 2s opening shield barrier & +40 shield restore.',
-    specialCooldown: 13,
+    specialName: 'DRAGON WRATH',
+    specialDesc: 'Summons a giant golden energy dragon for 6.5s that circles the screen destroying foes while shielding you (max 25% boss HP).',
+    specialCooldown: 15,
     specialDuration: 6.5,
   },
 };
@@ -951,6 +951,9 @@ export interface HudSnapshot {
   specialCooldown: number;
   specialMaxCooldown: number;
   specialActiveTimer: number;
+  specialCharge?: number; // 0..100 meter filled by kills & boss damage
+  specialScreenFx?: JetId | null;
+  specialFxStrength?: number;
   afterburnerCooldown: number;
   afterburnerMaxCooldown: number;
   afterburnerActiveTimer: number;
@@ -1031,6 +1034,8 @@ export interface PilotProfile {
   shield_upgrade: number;
   laser_upgrade: number;
   unlocked_badges?: BadgeId[];
+  run_revives?: number;
+  next_revive_cost?: number;
   updated_at: string;
 }
 

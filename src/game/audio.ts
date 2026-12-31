@@ -632,42 +632,110 @@ export class AudioEngine {
 
   public playSpecialAbility(jetId: JetId): void {
     if (this.muted || this.sfxVolume <= 0.001 || !this.ctx || !this.sfxBusGain) return;
-    const now = this.ctx.currentTime;
-    const freqs =
-      jetId === 'phantom'
-        ? [880, 220, 1240]
-        : jetId === 'valkyrie'
-        ? [320, 480, 640, 820]
-        : jetId === 'chrono'
-        ? [523, 784, 1046, 1318]
-        : jetId === 'cyber_kitsune'
-        ? [740, 1110, 1480, 1975]
-        : jetId === 'ronin_x'
-        ? [260, 520, 1040, 1560]
-        : jetId === 'netrunner'
-        ? [620, 465, 930, 1240]
-        : jetId === 'shogun_mk9'
-        ? [330, 495, 660, 990]
-        : [440, 660, 990, 1320];
+    const ctx = this.ctx;
+    const bus = this.sfxBusGain;
+    const now = ctx.currentTime;
 
-    freqs.forEach((f, i) => {
-      if (!this.ctx || !this.sfxBusGain) return;
-      const t = now + i * 0.045;
-      const osc = this.ctx.createOscillator();
-      const gain = this.ctx.createGain();
-      osc.type =
-        jetId === 'phantom' || jetId === 'ronin_x' || jetId === 'cyber_kitsune'
-          ? 'sawtooth'
-          : 'triangle';
-      osc.frequency.setValueAtTime(f, t);
-      osc.frequency.exponentialRampToValueAtTime(f * (jetId === 'phantom' ? 0.45 : 1.35), t + 0.22);
-      gain.gain.setValueAtTime(0.22, t);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
-      osc.connect(gain);
-      gain.connect(this.sfxBusGain);
+    const addTone = (
+      type: OscillatorType,
+      fStart: number,
+      fEnd: number,
+      delay: number,
+      dur: number,
+      vol: number
+    ) => {
+      const t = now + delay;
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(Math.max(30, fStart), t);
+      osc.frequency.exponentialRampToValueAtTime(Math.max(30, fEnd), t + dur);
+      g.gain.setValueAtTime(0.001, t);
+      g.gain.linearRampToValueAtTime(vol, t + 0.025);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      osc.connect(g);
+      g.connect(bus);
       osc.start(t);
-      osc.stop(t + 0.25);
-    });
+      osc.stop(t + dur + 0.02);
+    };
+
+    const addNoiseSweep = (fStart: number, fEnd: number, delay: number, dur: number, vol: number) => {
+      if (!this.noiseBuffer) return;
+      const t = now + delay;
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const flt = ctx.createBiquadFilter();
+      flt.type = 'bandpass';
+      flt.Q.setValueAtTime(2.0, t);
+      flt.frequency.setValueAtTime(fStart, t);
+      flt.frequency.exponentialRampToValueAtTime(Math.max(80, fEnd), t + dur);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(vol, t);
+      g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+      src.connect(flt);
+      flt.connect(g);
+      g.connect(bus);
+      src.start(t);
+      src.stop(t + dur + 0.02);
+    };
+
+    switch (jetId) {
+      case 'vanguard': // SUPERNOVA: blazing harmonic swell + 6 laser sweep crackle
+        addTone('sawtooth', 110, 660, 0, 0.55, 0.2);
+        addTone('triangle', 220, 1320, 0.06, 0.65, 0.16);
+        addTone('sine', 880, 1760, 0.12, 0.7, 0.14);
+        addNoiseSweep(2400, 380, 0.08, 0.9, 0.18);
+        break;
+      case 'phantom': // SHADOW ARMY: ghostly shimmering phase split + eerie low drop
+        addTone('sine', 960, 190, 0, 0.6, 0.2);
+        addTone('triangle', 1280, 320, 0.07, 0.55, 0.14);
+        addTone('triangle', 1520, 420, 0.14, 0.5, 0.12);
+        addTone('sine', 180, 65, 0, 0.7, 0.22);
+        addNoiseSweep(3200, 600, 0, 0.45, 0.12);
+        break;
+      case 'valkyrie': // ORBITAL STRIKE: siren lock + sky cannon booms
+        addTone('sawtooth', 440, 880, 0, 0.18, 0.14);
+        addTone('sawtooth', 440, 880, 0.18, 0.18, 0.14);
+        addTone('sine', 160, 38, 0.3, 0.55, 0.28);
+        addTone('sine', 140, 36, 0.52, 0.55, 0.24);
+        addNoiseSweep(900, 140, 0.3, 0.9, 0.26);
+        break;
+      case 'chrono': // TIME STOP: iconic downward clock-warp bass drop + frozen chime
+        addTone('sawtooth', 1080, 55, 0, 0.75, 0.22);
+        addTone('sine', 540, 36, 0.05, 0.95, 0.3);
+        addTone('triangle', 1568, 1550, 0.28, 0.5, 0.1);
+        addTone('triangle', 1175, 1160, 0.42, 0.55, 0.08);
+        addNoiseSweep(4000, 120, 0, 0.65, 0.16);
+        break;
+      case 'cyber_kitsune': // NINE-TAIL FURY: crisp ascending foxfire slashes
+        addTone('sawtooth', 520, 1880, 0, 0.22, 0.16);
+        addTone('sawtooth', 780, 2240, 0.12, 0.22, 0.15);
+        addTone('sawtooth', 1040, 2600, 0.24, 0.24, 0.14);
+        addTone('triangle', 330, 660, 0, 0.45, 0.16);
+        addNoiseSweep(1600, 3800, 0.05, 0.4, 0.16);
+        break;
+      case 'ronin_x': // PLANET BREAKER: turbine charge -> deafening railgun roar
+        addTone('sine', 95, 620, 0, 0.36, 0.2);
+        addTone('sawtooth', 190, 980, 0.04, 0.32, 0.16);
+        addTone('square', 110, 42, 0.36, 0.85, 0.24);
+        addTone('sine', 85, 32, 0.36, 0.95, 0.32);
+        addNoiseSweep(3400, 260, 0.36, 0.95, 0.28);
+        break;
+      case 'netrunner': // MIND HACK: rapid digital glitch arpeggio + sub pulse
+        [680, 1120, 520, 1340, 880, 1560].forEach((f, idx) => {
+          addTone('square', f, f * 0.72, idx * 0.055, 0.1, 0.11);
+        });
+        addTone('sine', 240, 90, 0.15, 0.55, 0.2);
+        addNoiseSweep(2800, 900, 0, 0.45, 0.1);
+        break;
+      case 'shogun_mk9': // DRAGON WRATH: deep taiko drum + majestic dragon roar chord
+        addTone('sine', 135, 42, 0, 0.55, 0.32);
+        addTone('triangle', 220, 330, 0.08, 0.75, 0.18);
+        addTone('sawtooth', 330, 440, 0.12, 0.8, 0.14);
+        addTone('sine', 660, 990, 0.18, 0.85, 0.12);
+        addNoiseSweep(650, 2800, 0.08, 0.65, 0.18);
+        break;
+    }
   }
 
   public playHitConfirm(): void {

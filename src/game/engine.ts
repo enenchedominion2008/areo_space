@@ -8,6 +8,7 @@ import { CyberTrenchEnvironment } from './environment';
 import { LivingEnvironmentSet } from './envLiving';
 import { CinematicEffectsSystem, createInstancedLaserSheathMaterial } from './effects';
 import { HazardsAndEventsSystem } from './hazardsAndEvents';
+import { SpecialPowersController } from './specials';
 import { PerfOverlay } from './perfOverlay';
 import {
   POWERUP_SPECS,
@@ -207,6 +208,8 @@ interface EnemyActor {
   chargeVz?: number;
   rearAmbush?: boolean;
   isSplitMini?: boolean;
+  mindHackTimer?: number;
+  mindHackFireTimer?: number;
 }
 
 interface AreaHazard {
@@ -294,6 +297,7 @@ export class SpaceShooterEngine {
   private shieldPulseRingMesh: THREE.Mesh;
   private shieldPulseRingTimer = 0;
   private hazardsEvents: HazardsAndEventsSystem;
+  private specialsController!: SpecialPowersController;
   private sniperAimBeams: THREE.Mesh[] = [];
   private sniperAimGeo: THREE.CylinderGeometry;
   private sniperAimMat: THREE.MeshBasicMaterial;
@@ -408,6 +412,8 @@ export class SpaceShooterEngine {
   private barrelRollCooldown = 0;
   private specialCooldown = 0;
   private specialActiveTimer = 0;
+  private specialCharge = 100; // 0..100 charge meter (fills from kills & boss damage)
+  private mindHackGlobalTimer = 0;
   private afterburnerCooldown = 0;
   private afterburnerActiveTimer = 0;
   private afterburnerTrailAccum = 0;
@@ -631,6 +637,122 @@ export class SpaceShooterEngine {
     this.playerRig.group.position.set(0, this.shipY, 0);
     applyPbrShadowFlags(this.playerRig.group, this.resolvedQuality === 'high' && !this.isSoftwareGl, true);
     this.scene.add(this.playerRig.group);
+
+    this.specialsController = new SpecialPowersController(this.scene, {
+      getEnemies: () =>
+        this.enemies.map((e) => ({
+          id: e.id,
+          x: e.x,
+          y: e.y,
+          z: e.z,
+          hp: e.hp,
+          maxHp: e.maxHp,
+          radius: e.radius,
+          isBoss: e.kind === 'dreadnought',
+        })),
+      damageEnemyFromSpecial: (enemyId, dmg, hx, hy, hz) => {
+        const idx = this.enemies.findIndex((e) => e.id === enemyId);
+        if (idx >= 0) {
+          this.damageEnemy(idx, dmg, hx, hy, hz, this.coopLocalSlot, true);
+        }
+      },
+      clearEnemyProjectilesNear: (x, y, z, radius) => {
+        const r2 = radius * radius;
+        for (const b of this.enemyBolts) {
+          if (!b.active) continue;
+          const dx = b.x - x;
+          const dy = b.y - y;
+          const dz = b.z - z;
+          if (dx * dx + dy * dy + dz * dz <= r2) {
+            b.active = false;
+          }
+        }
+        for (let i = this.enemyBombs.length - 1; i >= 0; i--) {
+          const bomb = this.enemyBombs[i];
+          const dx = bomb.x - x;
+          const dy = bomb.y - y;
+          const dz = bomb.z - z;
+          if (dx * dx + dy * dy + dz * dz <= r2) {
+            this.scene.remove(bomb.mesh);
+            disposeObjectTree(bomb.mesh);
+            this.enemyBombs.splice(i, 1);
+          }
+        }
+      },
+      clearAllEnemyProjectiles: () => {
+        for (const b of this.enemyBolts) {
+          if (b.active) b.active = false;
+        }
+        for (const bomb of this.enemyBombs) {
+          this.scene.remove(bomb.mesh);
+          disposeObjectTree(bomb.mesh);
+        }
+        this.enemyBombs = [];
+      },
+      spawnBolt: (x, y, z, vx, vy, vz, damage, homing, colorHex, scaleMult, isMissile, targetEnemyId) => {
+        this.spawnPlayerBolt(
+          x,
+          y,
+          z,
+          vx,
+          vy,
+          vz,
+          damage,
+          homing,
+          false,
+          colorHex,
+          scaleMult,
+          Boolean(isMissile),
+          targetEnemyId ?? null,
+          false,
+          true
+        );
+      },
+      spawnExplosion: (x, y, z, count, colorHex, speed) => {
+        this.spawnExplosion(x, y, z, count, colorHex, speed);
+      },
+      addCameraShake: (amt) => {
+        this.cameraShake = Math.min(0.95, Math.max(this.cameraShake, amt));
+      },
+      setPlayerVisualHidden: (hidden) => {
+        this.playerRig.group.visible = !hidden;
+      },
+      setPlayerGhostOpacity: (ghostActive) => {
+        this.playerRig.group.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+            for (const m of mats) {
+              if (m instanceof THREE.MeshStandardMaterial || m instanceof THREE.MeshPhysicalMaterial) {
+                if (ghostActive) {
+                  if (m.userData.__origOpacity === undefined) {
+                    m.userData.__origOpacity = m.opacity;
+                    m.userData.__origTransparent = m.transparent;
+                  }
+                  m.transparent = true;
+                  m.opacity = 0.36;
+                } else if (m.userData.__origOpacity !== undefined) {
+                  m.opacity = m.userData.__origOpacity;
+                  m.transparent = m.userData.__origTransparent;
+                }
+              }
+            }
+          }
+        });
+      },
+      setPlayerPositionOverride: (x, y, z) => {
+        this.shipX = THREE.MathUtils.clamp(x, -this.boundsX, this.boundsX);
+        this.shipY = THREE.MathUtils.clamp(y, this.minY, this.maxY);
+        this.shipZ = z;
+      },
+      getPlayerPosition: () => ({ x: this.shipX, y: this.shipY, z: this.shipZ }),
+      setEnemiesMindHacked: (duration) => {
+        this.mindHackGlobalTimer = Math.max(this.mindHackGlobalTimer, duration);
+        for (const e of this.enemies) {
+          e.mindHackTimer = duration;
+          e.mindHackFireTimer = 0.25 + Math.random() * 0.45;
+        }
+      },
+    });
 
     // Expanding EMP shockwave ring for Phantom special ability
     this.empRingMesh = new THREE.Mesh(
@@ -1305,6 +1427,9 @@ export class SpaceShooterEngine {
     this.barrelRollCooldown = 0;
     this.specialCooldown = 0;
     this.specialActiveTimer = 0;
+    this.specialCharge = 100;
+    this.mindHackGlobalTimer = 0;
+    this.specialsController?.clear();
     this.afterburnerCooldown = 0;
     this.afterburnerActiveTimer = 0;
     this.missileCooldown = 0;
@@ -1411,6 +1536,9 @@ export class SpaceShooterEngine {
     this.barrelRollCooldown = 0;
     this.specialCooldown = 0;
     this.specialActiveTimer = 0;
+    this.specialCharge = 100;
+    this.mindHackGlobalTimer = 0;
+    this.specialsController?.clear();
     this.afterburnerCooldown = 0;
     this.afterburnerActiveTimer = 0;
     this.missileCooldown = 0;
@@ -1727,6 +1855,9 @@ export class SpaceShooterEngine {
     this.shipVy = 0;
     this.specialCooldown = 0;
     this.specialActiveTimer = 0;
+    this.specialCharge = 100;
+    this.mindHackGlobalTimer = 0;
+    this.specialsController?.clear();
     this.afterburnerCooldown = 0;
     this.afterburnerActiveTimer = 0;
     this.missileCooldown = 0;
@@ -1890,6 +2021,10 @@ export class SpaceShooterEngine {
     this.invulnTimer = 2.8;
     this.playerHitFlash = 0;
     this.specialCooldown = 0;
+    this.specialActiveTimer = 0;
+    this.specialCharge = 100;
+    this.mindHackGlobalTimer = 0;
+    this.specialsController?.clear();
     this.afterburnerCooldown = 0;
     this.afterburnerActiveTimer = 0;
     this.missileCooldown = 0;
@@ -1943,6 +2078,8 @@ export class SpaceShooterEngine {
     this.shieldPulseRingTimer = 0;
     this.hideSniperAimBeams();
     this.hazardsEvents.clearAll();
+    this.specialsController?.clear();
+    this.mindHackGlobalTimer = 0;
     this.resetBossChaseState(true);
   }
 
@@ -2562,12 +2699,12 @@ export class SpaceShooterEngine {
         ? 0.22 + 0.78 * (1 - this.bossSlowMoTimer / BOSS_SLOWMO_DURATION)
         : 1.0;
     const timeSlow =
-      this.dataVirusTimer > 0
+      this.specialsController?.isTimeStopped()
+        ? 0.0
+        : this.dataVirusTimer > 0
         ? 0.05
         : this.slowMoTimer > 0
         ? 0.45
-        : this.jetId === 'chrono' && this.specialActiveTimer > 0
-        ? 0.4
         : 1.0;
     const enemyDt = dt * timeSlow * bossSlowFactor;
 
@@ -2613,6 +2750,12 @@ export class SpaceShooterEngine {
     if (this.barrelRollCooldown > 0) this.barrelRollCooldown = Math.max(0, this.barrelRollCooldown - dt);
     if (this.specialCooldown > 0) this.specialCooldown = Math.max(0, this.specialCooldown - dt);
     if (this.specialActiveTimer > 0) this.specialActiveTimer = Math.max(0, this.specialActiveTimer - dt);
+    if (this.mindHackGlobalTimer > 0) this.mindHackGlobalTimer = Math.max(0, this.mindHackGlobalTimer - dt);
+    // Slow trickle charge during boss fights so specials are earnable even with no adds
+    if (bossActive && !this.specialsController?.isActive() && this.specialCharge < 100) {
+      this.specialCharge = Math.min(100, this.specialCharge + dt * 2.2);
+    }
+    this.specialsController?.update(dt, this.baseDamageMult, this.boundsX);
     if (this.afterburnerCooldown > 0) this.afterburnerCooldown = Math.max(0, this.afterburnerCooldown - dt);
     if (this.afterburnerActiveTimer > 0) this.afterburnerActiveTimer = Math.max(0, this.afterburnerActiveTimer - dt);
     if (this.missileCooldown > 0) this.missileCooldown = Math.max(0, this.missileCooldown - dt);
@@ -2626,57 +2769,42 @@ export class SpaceShooterEngine {
 
     const chaseActive = this.bossChasePhase !== 'none';
 
-    // Shogun Orbital Matrix auto-turret drones (locked during boss chase phase)
-    if (this.jetId === 'shogun_mk9' && this.specialActiveTimer > 0 && !chaseActive) {
-      this.shogunDroneTimer -= dt;
-      if (this.shogunDroneTimer <= 0) {
-        this.shogunDroneTimer = 0.24;
-        this.spawnPlayerBolt(this.shipX - 2.35, this.shipY + 0.55, this.shipZ - 0.5, -5, 0, -114, 2.8 * this.baseDamageMult, true, false, 0xfbbf24, 1.45);
-        this.spawnPlayerBolt(this.shipX + 2.35, this.shipY + 0.55, this.shipZ - 0.5, 5, 0, -114, 2.8 * this.baseDamageMult, true, false, 0xfbbf24, 1.45);
-      }
-    }
-
     if (this.wingmanTimer > 0) this.wingmanTimer = Math.max(0, this.wingmanTimer - dt);
     if (this.wingmanLeftBlockCd > 0) this.wingmanLeftBlockCd = Math.max(0, this.wingmanLeftBlockCd - dt);
     if (this.wingmanRightBlockCd > 0) this.wingmanRightBlockCd = Math.max(0, this.wingmanRightBlockCd - dt);
 
-    // Cyber Kitsune Foxfire Seeker Salvos (locked during boss chase phase)
-    if (this.jetId === 'cyber_kitsune' && this.specialActiveTimer > 0 && !chaseActive) {
-      this.kitsuneFoxfireTimer -= dt;
-      if (this.kitsuneFoxfireTimer <= 0) {
-        this.kitsuneFoxfireTimer = 0.26;
-        const tA = this.enemies.length > 0 ? this.enemies[0] : null;
-        const tB = this.enemies.length > 1 ? this.enemies[1] : tA;
-        this.spawnPlayerBolt(
-          this.shipX - 1.5,
-          this.shipY + 0.4,
-          this.shipZ - 0.9,
-          -14,
-          3,
-          -116,
-          2.6 * this.baseDamageMult,
-          true,
-          false,
-          0xff2e93,
-          1.35,
-          false,
-          tA ? tA.id : null
-        );
-        this.spawnPlayerBolt(
-          this.shipX + 1.5,
-          this.shipY + 0.4,
-          this.shipZ - 0.9,
-          14,
-          3,
-          -116,
-          2.6 * this.baseDamageMult,
-          true,
-          false,
-          0xff2e93,
-          1.35,
-          false,
-          tB ? tB.id : null
-        );
+    // Mind-hacked enemies attack each other instead of the player
+    if (this.mindHackGlobalTimer > 0 && this.enemies.length >= 2) {
+      for (let i = this.enemies.length - 1; i >= 0; i--) {
+        const attacker = this.enemies[i];
+        if (!attacker || (attacker.mindHackTimer ?? 0) <= 0) continue;
+        attacker.mindHackTimer = Math.max(0, (attacker.mindHackTimer ?? 0) - dt);
+        attacker.mindHackFireTimer = (attacker.mindHackFireTimer ?? 0.5) - dt;
+        if (attacker.mindHackFireTimer <= 0) {
+          attacker.mindHackFireTimer = 0.55 + Math.random() * 0.35;
+          const victimIdx = (i + 1 + Math.floor(Math.random() * (this.enemies.length - 1))) % this.enemies.length;
+          const victim = this.enemies[victimIdx];
+          if (victim && victim.id !== attacker.id) {
+            this.spawnExplosion(victim.x, victim.y, victim.z, 8, 0xe879f9, 10);
+            const hackDmg = victim.kind === 'dreadnought' ? victim.maxHp * 0.015 : 14;
+            this.specialsController.applyCappedDamage(
+              {
+                id: victim.id,
+                x: victim.x,
+                y: victim.y,
+                z: victim.z,
+                hp: victim.hp,
+                maxHp: victim.maxHp,
+                radius: victim.radius,
+                isBoss: victim.kind === 'dreadnought',
+              },
+              hackDmg,
+              victim.x,
+              victim.y,
+              victim.z
+            );
+          }
+        }
       }
     }
 
@@ -2783,7 +2911,7 @@ export class SpaceShooterEngine {
 
     // Trigger Abilities (Q Special, Space/F Afterburner, R Missiles, C Shield Pulse, Shift/E Roll)
     if (!controlsLocked) {
-      if (this.specialBufferTimer > 0 && this.specialCooldown <= 0) {
+      if (this.specialBufferTimer > 0 && this.specialCharge >= 100 && !this.specialsController.isActive()) {
         this.specialBufferTimer = 0;
         this.activateSpecialAbility();
         if (this.coopActive) this.callbacks.onCoopSend?.({ type: 'coop:ability', kind: 'special' });
@@ -3159,7 +3287,9 @@ export class SpaceShooterEngine {
       this.shipY,
       this.shipZ,
       this.magnetTimer > 0 ? 11.5 : 3.2,
-      this.invincibleTimer > 0 || this.afterburnerActiveTimer > 0
+      this.invincibleTimer > 0 ||
+        this.afterburnerActiveTimer > 0 ||
+        this.specialsController.isPlayerUntouchable()
     );
     this.updateFragments(dt);
 
@@ -3320,124 +3450,26 @@ export class SpaceShooterEngine {
     const jet = JETS[this.jetId];
     const durMult = this.getDurationMult();
     const specialDur = jet.specialDuration * durMult;
+    this.specialCharge = 0;
     this.specialCooldown = jet.specialCooldown;
     this.specialActiveTimer = specialDur;
     this.audio.playSpecialAbility(this.jetId);
-    this.spawnExplosion(this.shipX, this.shipY, this.shipZ + 0.5, 14, this.getAccentHex(), 12);
+    this.showBanner(`${jet.specialName}!`, 1.45, 'normal');
 
-    if (this.jetId === 'vanguard') {
-      this.shield = Math.min(this.maxShield, this.shield + 20);
-      this.cameraShake = Math.max(this.cameraShake, 0.25);
-    } else if (this.jetId === 'phantom') {
-      // EMP Ghost Cloak: clear all enemy bolts & bombs, damage hostiles, grant invulnerability
+    if (this.specialsController.isPlayerUntouchable() || this.jetId === 'phantom' || this.jetId === 'chrono' || this.jetId === 'cyber_kitsune' || this.jetId === 'shogun_mk9') {
       this.invulnTimer = Math.max(this.invulnTimer, specialDur);
-      this.empRingMesh.position.set(this.shipX, this.shipY, this.shipZ - 1);
-      this.empRingMesh.scale.setScalar(1);
-      (this.empRingMesh.material as THREE.MeshBasicMaterial).color.setHex(0x38bdf8);
-      this.empRingMesh.visible = true;
-      this.empRingTimer = 0.55;
-
-      for (const b of this.enemyBolts) {
-        if (b.active) {
-          b.active = false;
-        }
-      }
-      for (const bomb of this.enemyBombs) {
-        this.spawnExplosion(bomb.x, bomb.y, bomb.z, 10, 0x38bdf8, 12);
-        this.scene.remove(bomb.mesh);
-        disposeObjectTree(bomb.mesh);
-      }
-      this.enemyBombs = [];
-
-      for (let i = this.enemies.length - 1; i >= 0; i--) {
-        const e = this.enemies[i];
-        this.damageEnemy(i, 18 * this.baseDamageMult, e.x, e.y, e.z);
-      }
-      this.cameraShake = Math.max(this.cameraShake, 0.35);
-    } else if (this.jetId === 'valkyrie') {
-      this.shield = Math.min(this.maxShield, this.shield + 25);
-      for (let k = 0; k < 12; k++) {
-        const angle = ((k - 5.5) / 5.5) * 1.25;
-        const target = this.enemies.length > 0 ? this.enemies[k % this.enemies.length] : null;
-        this.spawnPlayerBolt(
-          this.shipX + Math.sin(angle) * 1.8,
-          this.shipY + 0.3 + (k % 2 === 0 ? 0.2 : -0.15),
-          this.shipZ - 1.4,
-          Math.sin(angle) * 28,
-          Math.cos(angle) * 7,
-          -102,
-          3.6 * this.baseDamageMult,
-          true,
-          true,
-          0xfb7185,
-          1.7,
-          true,
-          target ? target.id : null
-        );
-      }
-      this.cameraShake = Math.max(this.cameraShake, 0.32);
-    } else if (this.jetId === 'chrono') {
-      this.invulnTimer = Math.max(this.invulnTimer, specialDur);
-      this.shield = Math.min(this.maxShield, this.shield + 50);
-    } else if (this.jetId === 'cyber_kitsune') {
-      // 8 piercing pink cyber-katana slashes + phase invulnerability + foxfire seekers
-      this.invulnTimer = Math.max(this.invulnTimer, specialDur);
-      this.kitsuneFoxfireTimer = 0;
-      for (let k = 0; k < 8; k++) {
-        const spread = ((k - 3.5) / 3.5) * 26;
-        this.spawnPlayerBolt(
-          this.shipX + (k - 3.5) * 0.85,
-          this.shipY + 0.25,
-          this.shipZ - 1.6,
-          spread,
-          0,
-          -140,
-          4.6 * this.baseDamageMult,
-          false,
-          true,
-          0xff2e93,
-          1.9
-        );
-      }
-      this.cameraShake = Math.max(this.cameraShake, 0.28);
-    } else if (this.jetId === 'ronin_x') {
-      this.cameraShake = Math.max(this.cameraShake, 0.28);
-    } else if (this.jetId === 'netrunner') {
-      // Data Siphon Swarm: freezes enemies, clears enemy bolts & bombs, deals shock damage & siphons shield
-      this.dataVirusTimer = specialDur;
-      this.empRingMesh.position.set(this.shipX, this.shipY, this.shipZ - 1);
-      this.empRingMesh.scale.setScalar(1);
-      (this.empRingMesh.material as THREE.MeshBasicMaterial).color.setHex(0x22d3ee);
-      this.empRingMesh.visible = true;
-      this.empRingTimer = 0.55;
-
-      for (const b of this.enemyBolts) {
-        if (b.active) {
-          b.active = false;
-        }
-      }
-      for (const bomb of this.enemyBombs) {
-        this.spawnExplosion(bomb.x, bomb.y, bomb.z, 10, 0x22d3ee, 12);
-        this.scene.remove(bomb.mesh);
-        disposeObjectTree(bomb.mesh);
-      }
-      this.enemyBombs = [];
-      let siphonedShield = 0;
-      for (let i = this.enemies.length - 1; i >= 0; i--) {
-        const e = this.enemies[i];
-        siphonedShield = Math.min(40, siphonedShield + 8);
-        this.damageEnemy(i, 12 * this.baseDamageMult, e.x, e.y, e.z);
-      }
-      if (siphonedShield > 0) {
-        this.shield = Math.min(this.maxShield, this.shield + siphonedShield);
-      }
-      this.cameraShake = Math.max(this.cameraShake, 0.3);
-    } else if (this.jetId === 'shogun_mk9') {
-      this.shield = Math.min(this.maxShield, this.shield + 40);
-      this.invulnTimer = Math.max(this.invulnTimer, 2.0 * durMult);
-      this.shogunDroneTimer = 0;
-      this.cameraShake = Math.max(this.cameraShake, 0.26);
     }
+    if (this.jetId === 'shogun_mk9') {
+      this.shield = Math.min(this.maxShield, this.shield + 45);
+    }
+
+    this.empRingMesh.position.set(this.shipX, this.shipY, this.shipZ - 1);
+    this.empRingMesh.scale.setScalar(1.2);
+    (this.empRingMesh.material as THREE.MeshBasicMaterial).color.setHex(jet.accentHex);
+    this.empRingMesh.visible = true;
+    this.empRingTimer = 0.65;
+
+    this.specialsController.activate(this.jetId, specialDur, this.baseDamageMult);
   }
 
   private spawnPlayerBolt(
@@ -3454,7 +3486,8 @@ export class SpaceShooterEngine {
     scaleMult = 1,
     isMissile = false,
     targetEnemyId: number | null = null,
-    visualOnly = false
+    visualOnly = false,
+    fromSpecial = false
   ): void {
     const bolt = this.playerBolts.find((b) => !b.active);
     if (!bolt) return;
@@ -3473,6 +3506,7 @@ export class SpaceShooterEngine {
     bolt.trailAccum = 0;
     bolt.colorHex = colorHex;
     bolt.visualOnly = visualOnly;
+    (bolt as PlayerBolt & { fromSpecial?: boolean }).fromSpecial = fromSpecial;
     if (splash) {
       bolt.sx = scaleMult * 1.35;
       bolt.sy = scaleMult * 1.35;
@@ -3957,12 +3991,16 @@ export class SpaceShooterEngine {
             coreMat.emissiveIntensity = 1.05;
             this.executeEnemyAttack(e, chosen);
           }
-        } else {
+        } else if ((e.mindHackTimer ?? 0) <= 0) {
           e.rig.telegraphHalo.visible = false;
           e.fireTimer -= dt;
           if (e.fireTimer <= 0) {
             this.beginEnemyTelegraph(e);
           }
+        } else {
+          // Mind-hacked enemy flashes magenta halo while fighting other hostiles
+          e.rig.telegraphHalo.visible = true;
+          e.rig.telegraphHalo.scale.setScalar(1.3 + Math.sin(e.age * 16) * 0.25);
         }
 
         // Special Bombs from Bombers, Mine Layers, Gunships, and every Boss
@@ -4890,8 +4928,25 @@ export class SpaceShooterEngine {
               hitY: b.y,
               hitZ: b.z,
             });
+          } else if ((b as PlayerBolt & { fromSpecial?: boolean }).fromSpecial) {
+            this.specialsController.applyCappedDamage(
+              {
+                id: e.id,
+                x: e.x,
+                y: e.y,
+                z: e.z,
+                hp: e.hp,
+                maxHp: e.maxHp,
+                radius: e.radius,
+                isBoss: e.kind === 'dreadnought',
+              },
+              b.damage,
+              b.x,
+              b.y,
+              b.z
+            );
           } else {
-            this.damageEnemy(i, b.damage, b.x, b.y, b.z, this.coopLocalSlot);
+            this.damageEnemy(i, b.damage, b.x, b.y, b.z, this.coopLocalSlot, false);
           }
           break;
         }
@@ -4905,7 +4960,8 @@ export class SpaceShooterEngine {
     hitX: number,
     hitY: number,
     hitZ: number,
-    attackerSlot: 1 | 2 = this.coopLocalSlot
+    attackerSlot: 1 | 2 = this.coopLocalSlot,
+    fromSpecial = false
   ): void {
     const e = this.enemies[index];
     if (!e) return;
@@ -4913,6 +4969,7 @@ export class SpaceShooterEngine {
       this.spawnExplosion(hitX, hitY, hitZ, 3, 0x38bdf8, 6);
       return;
     }
+    const isBossHit = e.kind === 'dreadnought';
     // Shielded enemy barrier absorbs damage before hull HP
     if (e.enemyShield && e.enemyShield > 0) {
       const absorbed = Math.min(e.enemyShield, damage);
@@ -4933,6 +4990,11 @@ export class SpaceShooterEngine {
       e.hp -= damage;
       e.hitFlashTimer = 0.075;
       this.spawnExplosion(hitX, hitY, hitZ, 4, 0x4ade80, 7);
+    }
+
+    // Charge special meter from boss damage (never from special-origin damage)
+    if (!fromSpecial && isBossHit && !this.specialsController?.isActive()) {
+      this.specialCharge = Math.min(100, this.specialCharge + Math.min(3.5, damage * 0.85));
     }
 
     if (e.hp > 0) {
@@ -4969,6 +5031,18 @@ export class SpaceShooterEngine {
 
       if (this.hasMod('shield_siphon')) {
         this.shield = Math.min(this.maxShield, this.shield + (isBoss ? 12 : 3));
+      }
+
+      // Fill special charge meter from kills (cannot refill while a special is active)
+      if (!fromSpecial && !this.specialsController?.isActive()) {
+        const gain = isGoldenDrone
+          ? 25
+          : SPECIAL_ENEMY_KINDS.includes(e.kind)
+          ? 14
+          : e.isSplitMini
+          ? 5
+          : 10;
+        this.specialCharge = Math.min(100, this.specialCharge + gain);
       }
 
       // Pack 4: mission & badge progress
@@ -5158,7 +5232,7 @@ export class SpaceShooterEngine {
       pierceHullDamage?: number;
     }
   ): void {
-    if (this.invincibleTimer > 0) return;
+    if (this.invincibleTimer > 0 || this.specialsController?.isPlayerUntouchable()) return;
     const isHeavy = opts?.isHeavy ?? false;
 
     this.shieldRegenDelay = isHeavy ? 4.4 : 3.2;
@@ -5814,6 +5888,9 @@ export class SpaceShooterEngine {
       specialCooldown: this.specialCooldown,
       specialMaxCooldown: jet.specialCooldown,
       specialActiveTimer: this.specialActiveTimer,
+      specialCharge: Math.round(this.specialCharge),
+      specialScreenFx: this.specialsController?.getActiveJet() ?? null,
+      specialFxStrength: this.specialsController?.getFxStrength() ?? 0,
       afterburnerCooldown: this.afterburnerCooldown,
       afterburnerMaxCooldown: AFTERBURNER_COOLDOWN * cdMult,
       afterburnerActiveTimer: this.afterburnerActiveTimer,
@@ -5928,6 +6005,7 @@ export class SpaceShooterEngine {
     disposeObjectTree(this.playerRig.group);
 
     this.audio.dispose();
+    this.specialsController?.dispose();
     this.hazardsEvents.dispose();
     for (const beam of this.sniperAimBeams) {
       this.scene.remove(beam);

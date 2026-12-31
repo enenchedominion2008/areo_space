@@ -35,6 +35,13 @@ MAX_CREDITS_PER_RUN = 6_000
 MAX_STAT_VALUE = 2000.0
 MAX_LASER_LEVEL = 10
 SCORE_COOLDOWN_SECONDS = 1.0
+BASE_REVIVE_COST = 1000
+MAX_REVIVE_DOUBLINGS = 20
+
+
+def compute_revive_cost(revives_used: int) -> int:
+    count = max(0, min(int(revives_used), MAX_REVIVE_DOUBLINGS))
+    return BASE_REVIVE_COST * (2 ** count)
 
 PLAYER_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{8,64}$")
 SLOT_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{1,32}$")
@@ -474,6 +481,7 @@ def init_db() -> None:
             ensure_column(cur, "high_scores", "selected_jet", "TEXT NOT NULL DEFAULT 'vanguard'")
             ensure_column(cur, "high_scores", "player_id", "TEXT NOT NULL DEFAULT ''")
             ensure_column(cur, "pilot_profile", "unlocked_badges_json", "TEXT NOT NULL DEFAULT '[]'")
+            ensure_column(cur, "pilot_profile", "run_revives", "INTEGER NOT NULL DEFAULT 0")
 
             cur.execute("CREATE INDEX IF NOT EXISTS idx_save_slots_player ON save_slots(player_id)")
             cur.execute("CREATE INDEX IF NOT EXISTS idx_high_scores_rank ON high_scores(score DESC, wave DESC)")
@@ -512,7 +520,7 @@ def fetch_full_state(player_id: str) -> dict:
                        unlocked_skins_json, unlocked_trails_json, unlocked_mods_json, equipped_mods_json,
                        unlocked_badges_json,
                        high_score, best_wave, total_kills, total_runs, credits,
-                       hull_upgrade, shield_upgrade, laser_upgrade, updated_at
+                       hull_upgrade, shield_upgrade, laser_upgrade, run_revives, updated_at
                 FROM pilot_profile
                 WHERE player_id = ?
                 """,
@@ -538,6 +546,9 @@ def fetch_full_state(player_id: str) -> dict:
                 profile["unlocked_badges"] = parse_list("unlocked_badges_json", [])
                 profile.setdefault("selected_skin", "factory")
                 profile.setdefault("selected_trail", "jet_default")
+                run_revives = max(0, int(profile.get("run_revives", 0) or 0))
+                profile["run_revives"] = run_revives
+                profile["next_revive_cost"] = compute_revive_cost(run_revives)
 
             cur.execute(
                 """
@@ -940,30 +951,70 @@ class SaveStateHandler(BaseHTTPRequestHandler):
                 self.send_json(200, {"ok": True, "state": fetch_full_state(player_id)})
                 return
 
-            if path == "/api/revive":
-                revive_cost = 1000
+            if path == "/api/run/reset":
                 with DB_LOCK:
                     conn = get_conn()
                     try:
                         cur = conn.cursor()
                         ensure_player_profile(cur, player_id)
-                        cur.execute("SELECT credits FROM pilot_profile WHERE player_id = ?", (player_id,))
-                        row = cur.fetchone()
-                        current_credits = int(row["credits"]) if row else 0
-                        if current_credits < revive_cost:
-                            raise BadRequestError(
-                                f"Need {revive_cost} credits to continue (current: {current_credits})"
-                            )
-
                         cur.execute(
-                            "UPDATE pilot_profile SET credits = credits - ?, updated_at = ? WHERE player_id = ?",
-                            (revive_cost, utc_now_iso(), player_id),
+                            "UPDATE pilot_profile SET run_revives = 0, updated_at = ? WHERE player_id = ?",
+                            (utc_now_iso(), player_id),
                         )
                         conn.commit()
                     finally:
                         conn.close()
+                self.send_json(200, {"ok": True, "state": fetch_full_state(player_id)})
+                return
 
-                self.send_json(200, {"ok": True, "cost": revive_cost, "state": fetch_full_state(player_id)})
+            if path == "/api/revive":
+                with DB_LOCK:
+                    conn = get_conn()
+                    try:
+                        cur = conn.cursor()
+                        ensure_player_profile(cur, player_id)
+                        cur.execute(
+                            "SELECT credits, run_revives FROM pilot_profile WHERE player_id = ?",
+                            (player_id,),
+                        )
+                        row = cur.fetchone()
+                        current_credits = int(row["credits"]) if row else 0
+                        run_revives = max(0, int(row["run_revives"] or 0)) if row else 0
+                        revive_cost = compute_revive_cost(run_revives)
+                        if current_credits < revive_cost:
+                            raise BadRequestError(
+                                f"Need {revive_cost:,} credits to continue (current: {current_credits:,})"
+                            )
+
+                        cur.execute(
+                            """
+                            UPDATE pilot_profile
+                            SET credits = credits - ?,
+                                run_revives = run_revives + 1,
+                                updated_at = ?
+                            WHERE player_id = ? AND credits >= ?
+                            """,
+                            (revive_cost, utc_now_iso(), player_id, revive_cost),
+                        )
+                        if cur.rowcount != 1:
+                            raise BadRequestError(
+                                f"Need {revive_cost:,} credits to continue"
+                            )
+                        conn.commit()
+                    finally:
+                        conn.close()
+
+                next_revives = run_revives + 1
+                self.send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "cost": revive_cost,
+                        "run_revives": next_revives,
+                        "next_cost": compute_revive_cost(next_revives),
+                        "state": fetch_full_state(player_id),
+                    },
+                )
                 return
 
             if path == "/api/cosmetic":

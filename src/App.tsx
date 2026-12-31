@@ -4,6 +4,7 @@ import {
   fetchBackendState,
   manageModInPython,
   purchaseUpgradeFromPython,
+  resetRunRevivesInPython,
   reviveRunWithCredits,
   saveCheckpointToPython,
   selectJetInPython,
@@ -64,10 +65,11 @@ const INITIAL_HUD: HudSnapshot = {
   maxShield: 100,
   laserLevel: 1,
   weaponPattern: 'twin',
-  specialName: 'HYPER OVERDRIVE',
+  specialName: 'SUPERNOVA',
   specialCooldown: 0,
-  specialMaxCooldown: 11,
+  specialMaxCooldown: 100,
   specialActiveTimer: 0,
+  specialCharge: 100,
   afterburnerCooldown: 0,
   afterburnerMaxCooldown: 14,
   afterburnerActiveTimer: 0,
@@ -554,6 +556,25 @@ export default function App() {
     setCoopMatchSummary(null);
     setLastRunCredits(null);
     setActiveTab('none');
+    // Reset rising revive cost ONLY when starting a brand-new run
+    if (backendStateRef.current) {
+      const resetProfile: PilotProfile = {
+        ...backendStateRef.current.profile,
+        run_revives: 0,
+        next_revive_cost: 1000,
+      };
+      const optimistic = { ...backendStateRef.current, profile: resetProfile };
+      backendStateRef.current = optimistic;
+      setBackendState(optimistic);
+    }
+    void resetRunRevivesInPython()
+      .then((state) => {
+        backendStateRef.current = state;
+        setBackendState(state);
+      })
+      .catch(() => {
+        // Offline cache fallback handled inside saveClient
+      });
     engineRef.current?.startNewGame(backendStateRef.current?.profile, startLevel);
   }, []);
 
@@ -908,13 +929,13 @@ export default function App() {
   const handleReviveWithCredits = useCallback(async () => {
     setBusy(true);
     try {
-      const state = await reviveRunWithCredits();
+      const { state, cost } = await reviveRunWithCredits();
       backendStateRef.current = state;
       setBackendState(state);
       setLastRunCredits(null);
       setActiveTab('none');
       engineRef.current?.reviveCurrentLevel();
-      showToast('CONTINUE ACTIVATED · -1,000 CR');
+      showToast(`CONTINUE ACTIVATED · -${cost.toLocaleString()} CR`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Continue failed');
     } finally {

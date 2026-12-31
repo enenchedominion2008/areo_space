@@ -35,6 +35,7 @@ import {
   Music,
 } from 'lucide-react';
 import { formatGraphicsQualityLabel, type GraphicsQuality } from '../game/graphics';
+import { getReviveCost } from '../api/saveClient';
 import { BADGE_LIST, type BadgeId } from '../game/packDefs';
 import {
   ARENA_THEMES,
@@ -684,7 +685,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                         <div className="text-[10px] text-amber-300 font-bold truncate">
                           Special · {activeJet.specialName}
                         </div>
-                        <div className="text-[11px] text-slate-300 truncate" title={activeJet.specialDesc}>
+                        <div className="text-[11px] text-slate-300 leading-snug">
                           {activeJet.specialDesc}
                         </div>
                       </div>
@@ -1698,7 +1699,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
     const isVictory = phase === 'victory';
     const accuracy = hud.shotsFired > 0 ? Math.round((hud.shotsHit / hud.shotsFired) * 100) : 0;
     const credits = profile?.credits ?? 0;
-    const canRevive = !isVictory && !coopMatchSummary && credits >= 1000;
+    const reviveCost = profile?.next_revive_cost ?? getReviveCost(profile?.run_revives ?? 0);
+    const canRevive = !isVictory && !coopMatchSummary && credits >= reviveCost;
     return (
       <div className="end-screen-overlay fixed inset-0 z-20 flex items-center justify-center p-4 bg-[#02060d]/84 font-mono">
         <div
@@ -1853,8 +1855,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
                     <Zap className="w-4 h-4" />
                     <span>
                       {canRevive
-                        ? `CONTINUE LEVEL ${hud.wave} · 1,000 CR`
-                        : `NEED 1,000 CR TO CONTINUE (${credits.toLocaleString()}/1,000)`}
+                        ? `CONTINUE LEVEL ${hud.wave} · ${reviveCost.toLocaleString()} CR`
+                        : `NEED ${reviveCost.toLocaleString()} CR TO CONTINUE (${credits.toLocaleString()}/${reviveCost.toLocaleString()})`}
                     </span>
                   </button>
                 )}

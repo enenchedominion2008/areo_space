@@ -15,6 +15,14 @@ import type { BadgeId } from '../game/packDefs';
 const OFFLINE_CACHE_KEY = 'vanguard_vector_offline_state_v1';
 const PLAYER_ID_KEY = 'player_id';
 
+export const BASE_REVIVE_COST = 1000;
+const MAX_REVIVE_DOUBLINGS = 20;
+
+export function getReviveCost(revivesUsed: number): number {
+  const count = Math.max(0, Math.min(Math.floor(revivesUsed || 0), MAX_REVIVE_DOUBLINGS));
+  return BASE_REVIVE_COST * Math.pow(2, count);
+}
+
 function generateFallbackPlayerId(): string {
   const bytes = new Uint8Array(16);
   if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
@@ -65,6 +73,8 @@ function createDefaultState(): BackendState {
       shield_upgrade: 0,
       laser_upgrade: 0,
       unlocked_badges: [],
+      run_revives: 0,
+      next_revive_cost: BASE_REVIVE_COST,
       updated_at: new Date().toISOString(),
     },
     slots: [],
@@ -481,9 +491,9 @@ export async function manageModInPython(
   }
 }
 
-export async function reviveRunWithCredits(): Promise<BackendState> {
+export async function resetRunRevivesInPython(): Promise<BackendState> {
   try {
-    const res = await requestJson<{ ok: boolean; cost: number; state: BackendState }>('/api/revive', {
+    const res = await requestJson<{ ok: boolean; state: BackendState }>('/api/run/reset', {
       method: 'POST',
       body: JSON.stringify({}),
     });
@@ -492,17 +502,55 @@ export async function reviveRunWithCredits(): Promise<BackendState> {
   } catch (err) {
     if (!isNetworkOrGatewayError(err)) throw err;
     const state = readCachedState();
-    if (state.profile.credits < 1000) throw new Error('Need 1000 credits to continue');
     const nextState: BackendState = {
       ...state,
       profile: {
         ...state.profile,
-        credits: state.profile.credits - 1000,
+        run_revives: 0,
+        next_revive_cost: BASE_REVIVE_COST,
         updated_at: new Date().toISOString(),
       },
     };
     writeCachedState(nextState);
     return nextState;
+  }
+}
+
+export async function reviveRunWithCredits(): Promise<{ state: BackendState; cost: number }> {
+  try {
+    const res = await requestJson<{
+      ok: boolean;
+      cost: number;
+      run_revives: number;
+      next_cost: number;
+      state: BackendState;
+    }>('/api/revive', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    writeCachedState(res.state);
+    return { state: res.state, cost: res.cost };
+  } catch (err) {
+    if (!isNetworkOrGatewayError(err)) throw err;
+    const state = readCachedState();
+    const revivesUsed = Math.max(0, state.profile.run_revives ?? 0);
+    const cost = getReviveCost(revivesUsed);
+    if (state.profile.credits < cost) {
+      throw new Error(`Need ${cost.toLocaleString()} credits to continue`);
+    }
+    const nextRevives = revivesUsed + 1;
+    const nextState: BackendState = {
+      ...state,
+      profile: {
+        ...state.profile,
+        credits: state.profile.credits - cost,
+        run_revives: nextRevives,
+        next_revive_cost: getReviveCost(nextRevives),
+        updated_at: new Date().toISOString(),
+      },
+    };
+    writeCachedState(nextState);
+    return { state: nextState, cost };
   }
 }
 
