@@ -136,7 +136,7 @@ export class CyberTrenchEnvironment {
 
     this.cityFacadeTexture = this.createCityFacadeTexture();
     this.cityFacadeTexture.repeat.set(2, 4);
-    this.cityFacadeTexture.anisotropy = this.maxAniso;
+    this.cityFacadeTexture.anisotropy = Math.min(4, this.maxAniso);
 
     // ─── Deep-Space Faint Nebula Sky Dome ────────────────────────────────────────
     this.nebulaMat = createNebulaSkyMaterial(initialTheme.wireHex, initialTheme.cliffEmissiveHex);
@@ -312,7 +312,7 @@ export class CyberTrenchEnvironment {
       emissiveIntensity: 0.42,
       roughness: 0.34,
       metalness: 0.78,
-      envMapIntensity: 1.35,
+      envMapIntensity: 0.85,
       transparent: true,
       opacity: 0,
       depthWrite: false,
@@ -1680,7 +1680,6 @@ export class CyberTrenchEnvironment {
       const geo2 = new THREE.BoxGeometry(w2, h2, d2);
       const m2 = new THREE.Matrix4().makeTranslation(x2, -7.8 + h2 * 0.5, z2);
       bgBuilding.push({ geometry: geo2, matrix: m2 });
-      edges.push({ geometry: new THREE.EdgesGeometry(geo2), matrix: m2 });
       bgNeon.push({
         geometry: new THREE.BoxGeometry(w2 + 0.25, 0.45, d2 + 0.25),
         matrix: new THREE.Matrix4().makeTranslation(x2, -7.8 + h2 * 0.72, z2),
@@ -1869,13 +1868,16 @@ export class CyberTrenchEnvironment {
     for (let i = 0; i < this.floorRailMeshes.length; i++) {
       this.floorRailMeshes[i].visible = floorVisible;
     }
+    const floorOpaque = this.floorAlpha >= 0.995;
     this.floorBaseMat.opacity = this.floorAlpha;
+    this.floorBaseMat.transparent = !floorOpaque;
     this.floorBaseMat.depthWrite = this.floorAlpha > 0.95;
     this.floorBaseMat.emissiveIntensity =
       (0.38 + this.emeraldFillBlend * 0.26) * this.floorAlpha * (1 - this.chaseDim * 0.35);
     this.floorGridMat.opacity =
       (0.16 + this.emeraldFillBlend * 0.16) * this.floorAlpha * (1 - this.chaseDim * 0.4);
     this.railMat.opacity = this.floorAlpha;
+    this.railMat.transparent = !floorOpaque;
     this.railMat.depthWrite = this.floorAlpha > 0.95;
     this.floorConduitMat.opacity =
       (0.42 + this.emeraldFillBlend * 0.44) * this.floorAlpha * (1 - this.chaseDim * 0.3);
@@ -1883,26 +1885,33 @@ export class CyberTrenchEnvironment {
     // Apply Mode 1: Detailed Industrial Metal Trench Walls
     this.structureGroup.visible = this.structureAlpha > 0.008;
     if (this.structureGroup.visible) {
+      const structOpaque = this.structureAlpha >= 0.995;
       this.structureGroup.position.y = (1 - this.structureAlpha) * -18;
       this.structureSolidMat.opacity = this.structureAlpha;
+      this.structureSolidMat.transparent = !structOpaque;
       this.structureSolidMat.depthWrite = this.structureAlpha > 0.95;
       this.structureSolidMat.emissiveIntensity = 0.62 + this.emeraldFillBlend * 0.32;
       this.structurePipeMat.opacity = this.structureAlpha;
+      this.structurePipeMat.transparent = !structOpaque;
       this.structurePipeMat.depthWrite = this.structureAlpha > 0.95;
       this.structureTrimMat.opacity = this.structureAlpha;
+      this.structureTrimMat.transparent = !structOpaque;
       this.structureTrimMat.depthWrite = this.structureAlpha > 0.95;
       this.structureWireMat.opacity = (0.12 + this.emeraldFillBlend * 0.14) * this.structureAlpha;
       this.structureNeonMat.opacity = (0.56 + this.emeraldFillBlend * 0.32) * this.structureAlpha;
     }
 
-    // Apply Mode 2: Megacity Skyscrapers (subtle structural rim, crisp illuminated glass windows)
+    // Apply Mode 2: Megacity Skyscrapers (restore opaque queue for early-Z culling when fully faded in)
     this.cityGroup.visible = this.cityAlpha > 0.008;
     if (this.cityGroup.visible) {
+      const cityOpaque = this.cityAlpha >= 0.995;
       this.cityGroup.position.y = (1 - this.cityAlpha) * -24;
       this.cityBuildingMat.opacity = this.cityAlpha;
+      this.cityBuildingMat.transparent = !cityOpaque;
       this.cityBuildingMat.depthWrite = this.cityAlpha > 0.95;
       this.cityWireMat.opacity = 0.14 * this.cityAlpha;
       this.cityNeonMat.opacity = 0.62 * this.cityAlpha;
+      this.cityNeonMat.transparent = !cityOpaque;
     }
 
     // Apply Mode 3: Animated 3D Cyber-Waves + Crest Ridges (softened glow during boss/chase camera)
@@ -1996,12 +2005,16 @@ export class CyberTrenchEnvironment {
     }
 
     if (this.cityGroup.visible) {
+      const showEdges = this.quality === 'high';
       for (let i = 0; i < this.cityEntries.length; i++) {
         const e = this.cityEntries[i];
         e.z += scrollSpeed * dt;
         if (e.z > wrapLimit) e.z -= totalDepth;
-        this.cityEdgeLines[i].z = e.z;
-        this.cityEdgeLines[i].line.position.z = e.z;
+        const edgeObj = this.cityEdgeLines[i];
+        edgeObj.z = e.z;
+        edgeObj.line.position.z = e.z;
+        // Skip distant skyscraper wireframe draws hidden deep in fog
+        edgeObj.line.visible = showEdges && e.z > -115;
       }
       this.syncCityInstances();
     }

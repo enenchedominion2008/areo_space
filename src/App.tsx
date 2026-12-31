@@ -450,6 +450,13 @@ export default function App() {
     }
   }, [activeTab, coopRoom, hud.coop?.active]);
 
+  useEffect(() => {
+    engineRef.current?.setBackgroundSuspended(activeTab === 'hangar');
+    return () => {
+      engineRef.current?.setBackgroundSuspended(false);
+    };
+  }, [activeTab]);
+
   // Auto-join when opened via ?room=CODE invite link once connected
   useEffect(() => {
     if (

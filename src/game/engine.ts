@@ -277,6 +277,13 @@ export class SpaceShooterEngine {
   private isSoftwareGl: boolean;
   private graphicsQuality: GraphicsQuality;
   private resolvedQuality: ResolvedGraphicsQuality;
+  private lastAppliedPr = 0;
+  private lastAppliedSizeW = 0;
+  private lastAppliedSizeH = 0;
+  private lastBloomW = 0;
+  private lastBloomH = 0;
+  private pendingQualityResizeRaf = 0;
+  private backgroundSuspended = false;
   private autoCooldownTimer = 3.0;
   private autoLowTimer = 0;
   private autoHighTimer = 0;
@@ -517,10 +524,17 @@ export class SpaceShooterEngine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.shadowMap.enabled = this.resolvedQuality === 'high' && !this.isSoftwareGl;
+    this.renderer.shadowMap.enabled = !this.isSoftwareGl;
+    this.renderer.shadowMap.autoUpdate = this.resolvedQuality === 'high' && !this.isSoftwareGl;
     this.renderer.info.autoReset = false;
-    this.renderer.setPixelRatio(this.getTargetPixelRatio());
-    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    const initPr = this.getTargetPixelRatio();
+    const initW = container.clientWidth || window.innerWidth;
+    const initH = container.clientHeight || window.innerHeight;
+    this.lastAppliedPr = initPr;
+    this.lastAppliedSizeW = initW;
+    this.lastAppliedSizeH = initH;
+    this.renderer.setPixelRatio(initPr);
+    this.renderer.setSize(initW, initH);
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
@@ -1119,13 +1133,27 @@ export class SpaceShooterEngine {
     return this.graphicsQuality;
   }
 
+  public setBackgroundSuspended(suspended: boolean): void {
+    if (this.backgroundSuspended === suspended) return;
+    this.backgroundSuspended = suspended;
+    if (!suspended) {
+      this.lastTime = performance.now();
+    }
+  }
+
   private applyResolvedQuality(tier: ResolvedGraphicsQuality): void {
     this.resolvedQuality = tier;
     const highGpu = tier === 'high' && !this.isSoftwareGl;
-    const targetPr = this.getTargetPixelRatio();
-    this.renderer.setPixelRatio(targetPr);
-    this.renderer.shadowMap.enabled = highGpu;
-    this.renderer.shadowMap.needsUpdate = true;
+
+    // Keep shadowMap.enabled unchanged on non-software GPUs so switching quality
+    // never forces WebGL to synchronously recompile every PBR shader.
+    if (!this.isSoftwareGl) {
+      this.renderer.shadowMap.autoUpdate = highGpu;
+      if (highGpu) {
+        this.renderer.shadowMap.needsUpdate = true;
+      }
+    }
+
     this.lightRig.applyQuality(tier, this.isSoftwareGl);
     this.effects.setQuality(tier);
     this.specialsController?.setQuality(tier);
@@ -1139,17 +1167,43 @@ export class SpaceShooterEngine {
       applyPbrShadowFlags(e.rig.group, highGpu && e.kind === 'dreadnought', highGpu);
     }
 
-    const w = this.container.clientWidth || window.innerWidth;
-    const h = this.container.clientHeight || window.innerHeight;
-    this.renderer.setSize(w, h);
-    if (this.composer) {
-      this.composer.setPixelRatio(targetPr);
-      this.composer.setSize(w, h);
+    // Stage GPU render-target / pixel-ratio reallocations onto the next animation frame
+    // so the click frame itself stays responsive with zero perceptible stop/hitch.
+    if (this.pendingQualityResizeRaf) {
+      cancelAnimationFrame(this.pendingQualityResizeRaf);
     }
-    if (this.bloomPass) {
-      const [bw, bh] = this.getBloomResolution(w, h);
-      this.bloomPass.resolution.set(bw, bh);
-    }
+    this.pendingQualityResizeRaf = requestAnimationFrame(() => {
+      this.pendingQualityResizeRaf = 0;
+      if (this.disposed) return;
+      const targetPr = this.getTargetPixelRatio();
+      const w = this.container.clientWidth || window.innerWidth;
+      const h = this.container.clientHeight || window.innerHeight;
+
+      if (
+        targetPr !== this.lastAppliedPr ||
+        w !== this.lastAppliedSizeW ||
+        h !== this.lastAppliedSizeH
+      ) {
+        this.lastAppliedPr = targetPr;
+        this.lastAppliedSizeW = w;
+        this.lastAppliedSizeH = h;
+        this.renderer.setPixelRatio(targetPr);
+        this.renderer.setSize(w, h);
+        if (this.composer) {
+          this.composer.setPixelRatio(targetPr);
+          this.composer.setSize(w, h);
+        }
+      }
+
+      if (this.bloomPass) {
+        const [bw, bh] = this.getBloomResolution(w, h);
+        if (bw !== this.lastBloomW || bh !== this.lastBloomH) {
+          this.lastBloomW = bw;
+          this.lastBloomH = bh;
+          this.bloomPass.resolution.set(bw, bh);
+        }
+      }
+    });
   }
 
   public setGraphicsQuality(quality: GraphicsQuality): void {
@@ -2635,6 +2689,11 @@ export class SpaceShooterEngine {
     updateEffectsShaderTime(nowSec);
 
     this.updateAutoQuality(rawDt);
+
+    if (this.backgroundSuspended) {
+      this.scheduleNextFrame();
+      return;
+    }
 
     this.syncBoltInstances();
     this.renderer.info.reset();
@@ -6008,6 +6067,8 @@ export class SpaceShooterEngine {
   public dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
+    cancelAnimationFrame(this.pendingQualityResizeRaf);
+    this.pendingQualityResizeRaf = 0;
     clearTimeout(this.frameId);
 
     window.removeEventListener('keydown', this.onKeyDown);

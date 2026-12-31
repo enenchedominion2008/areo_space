@@ -514,8 +514,8 @@ export class LivingEnvironmentSet {
       emissiveIntensity: 0.35,
       metalness: 0.7,
       roughness: 0.55,
-      transparent: true,
-      opacity: 0.96,
+      transparent: false,
+      depthWrite: true,
     });
     const avMat = new THREE.MeshBasicMaterial({
       color: 0xff2e54,
@@ -589,7 +589,7 @@ export class LivingEnvironmentSet {
         map: tex,
         transparent: true,
         opacity: 0.9,
-        side: THREE.DoubleSide,
+        side: THREE.FrontSide,
       });
       this.textures.push(tex);
       this.materials.push(mat);
@@ -1043,9 +1043,9 @@ export class LivingEnvironmentSet {
         this.cityTrafficIM.instanceMatrix.needsUpdate = true;
       }
 
-      // Rain streaks (240 High, 70 Medium, hidden Low)
+      // Rain streaks (140 High, 70 Medium, hidden Low)
       this.rainMat.opacity = 0.24 * cityAlpha;
-      const rainCount = isHigh ? this.maxRain : 70;
+      const rainCount = isHigh ? Math.min(this.maxRain, 140) : 70;
       this.rainLines.geometry.setDrawRange(0, rainCount * 2);
       const rPos = this.rainPositions;
       for (let i = 0; i < rainCount; i++) {

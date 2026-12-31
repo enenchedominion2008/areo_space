@@ -188,9 +188,13 @@ export function createCinematicLightRig(
   rimLight.position.set(-16, 10, -18);
   scene.add(rimLight);
 
-  const engineAccentLight = new THREE.PointLight(0x7cc4ff, 1.9, 16, 2);
+  const engineAccentLight = new THREE.PointLight(0x7cc4ff, 0, 16, 2);
   engineAccentLight.position.set(0, -1.0, 2.2);
   engineAccentLight.visible = true;
+  if (!isSoftwareGl) {
+    scene.add(engineAccentLight);
+    sunKeyLight.castShadow = true;
+  }
 
   const rig: CinematicLightRig = {
     sunKeyLight,
@@ -201,12 +205,11 @@ export function createCinematicLightRig(
     applyQuality: (quality: ResolvedGraphicsQuality, softwareGl: boolean) => {
       const highGpu = quality === 'high' && !softwareGl;
       const wantsEngineLight = quality !== 'low' && !softwareGl;
-      sunKeyLight.castShadow = highGpu;
-      if (wantsEngineLight && !engineAccentLight.parent) {
-        engineAccentLight.intensity = 1.9;
-        scene.add(engineAccentLight);
-      } else if (!wantsEngineLight && engineAccentLight.parent) {
-        scene.remove(engineAccentLight);
+      // Modulate shadow intensity & point-light intensity instead of toggling
+      // castShadow / scene.add/remove, which would trigger full PBR shader recompiles.
+      if (!softwareGl) {
+        sunKeyLight.shadow.intensity = highGpu ? 1.0 : 0.0;
+        engineAccentLight.intensity = wantsEngineLight ? 1.9 : 0;
       }
       rig.hasEngineLight = wantsEngineLight;
     },

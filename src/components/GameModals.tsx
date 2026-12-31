@@ -17,17 +17,12 @@ import {
   Download,
   Award,
   BookOpen,
-  Palette,
-  Sparkles,
-  Cpu,
   Users,
   Copy,
   Check,
   RefreshCw,
   LogOut,
   Radio,
-  ChevronLeft,
-  ChevronRight,
   SlidersHorizontal,
   Settings,
   Volume2,
@@ -39,12 +34,10 @@ import { getReviveCost } from '../api/saveClient';
 import { BADGE_LIST, type BadgeId } from '../game/packDefs';
 import {
   ARENA_THEMES,
-  CYBER_MODS,
   JET_SKINS,
   JETS,
   LEVELS,
   PILOT_RANKS,
-  PILOT_RANK_ORDER,
   TRAIL_COLORS,
   getLeaderboardEntryRank,
   getPilotRank,
@@ -65,7 +58,7 @@ import type {
   RoomStatePayload,
 } from '../game/multiplayerTypes';
 import { usePWAInstall } from '../hooks/usePWAInstall';
-import { JetPreviewCanvas } from './JetPreviewCanvas';
+import { HangarScreen } from './HangarScreen';
 import { PauseScreen } from './PauseScreen';
 
 const PilotRankBadge: React.FC<{ rank: PilotRankSpec; full?: boolean }> = ({ rank, full = false }) => (
@@ -185,12 +178,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onReconnectCoop,
   onReturnToCoopLobby,
 }) => {
-  const [pilotDraft, setPilotDraft] = useState(backendState?.profile.pilot_name || 'VANGUARD-01');
   const [createLevel, setCreateLevel] = useState(1);
   const [copiedLink, setCopiedLink] = useState(false);
-  const [jetSlideDir, setJetSlideDir] = useState<1 | -1>(1);
-  const [inViewDrawer, setInViewDrawer] = useState<'none' | 'colors' | 'thrusters'>('none');
-  const [hangarBottomTab, setHangarBottomTab] = useState<'upgrades' | 'mods'>('upgrades');
   const [showInstallGuide, setShowInstallGuide] = useState(false);
   const [showTitleSettings, setShowTitleSettings] = useState(false);
   const [copiedAppUrl, setCopiedAppUrl] = useState(false);
@@ -210,12 +199,6 @@ export const GameModals: React.FC<GameModalsProps> = ({
 
   const profile = backendState?.profile;
   const selectedJetId: JetId = profile?.selected_jet || hud.jetId || 'vanguard';
-  const selectedSkinId: JetSkinId = profile?.selected_skin || 'factory';
-  const selectedTrailId: TrailColorId = profile?.selected_trail || 'jet_default';
-  const unlockedSkins: JetSkinId[] = profile?.unlocked_skins || ['factory'];
-  const unlockedTrails: TrailColorId[] = profile?.unlocked_trails || ['jet_default'];
-  const unlockedMods: CyberModId[] = profile?.unlocked_mods || [];
-  const equippedMods: CyberModId[] = profile?.equipped_mods || [];
   const activeJet = JETS[selectedJetId];
   const slots = backendState?.slots ?? [];
   const autosaveSlot = slots.find((s) => s.slot_id === 'autosave') || slots[0];
@@ -249,6 +232,24 @@ export const GameModals: React.FC<GameModalsProps> = ({
     window.setTimeout(() => setCopiedAppUrl(false), 1800);
   };
 
+  if (activeTab === 'hangar') {
+    return (
+      <HangarScreen
+        profile={profile ?? null}
+        busy={busy}
+        graphicsQuality={graphicsQuality}
+        inCoopRoom={Boolean(coopRoom)}
+        onClose={() => setActiveTab('none')}
+        onBackToCoop={() => setActiveTab('coop')}
+        onSelectJet={onSelectJet}
+        onPurchaseUpgrade={onPurchaseUpgrade}
+        onSelectCosmetic={onSelectCosmetic}
+        onManageMod={onManageMod}
+        onUpdatePilotName={onUpdatePilotName}
+      />
+    );
+  }
+
   if (activeTab !== 'none') {
     return (
       <div className="fixed inset-0 z-30 flex items-center justify-center p-4 bg-[#02060d]/84 font-mono">
@@ -258,21 +259,11 @@ export const GameModals: React.FC<GameModalsProps> = ({
               {activeTab === 'coop' ? <Users className="w-4 h-4 text-sky-300" /> : <Database className="w-4 h-4" />}
               <span>
                 {activeTab === 'slots' && 'Python SQLite Save Checkpoints'}
-                {activeTab === 'hangar' && 'Vanguard Hangar · Jets & Upgrades'}
                 {activeTab === 'leaderboard' && 'Sector High Scores'}
                 {activeTab === 'coop' && '2P Co-Op Arena · Strict 2-Pilot Room'}
               </span>
             </div>
             <div className="flex items-center gap-2">
-              {activeTab === 'hangar' && coopRoom && (
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('coop')}
-                  className="px-2.5 py-1 bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/60 text-sky-200 text-[10px] font-bold uppercase tracking-wider rounded-sm"
-                >
-                  Back to 2P Room
-                </button>
-              )}
               <button
                 type="button"
                 onClick={() => setActiveTab('none')}
@@ -365,476 +356,6 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 )}
               </>
             )}
-
-            {activeTab === 'hangar' &&
-              (() => {
-                const jetKeys = Object.keys(JETS) as JetId[];
-                const currentJetIdx = Math.max(0, jetKeys.indexOf(selectedJetId));
-                const activeSkin = JET_SKINS[selectedSkinId];
-                const activeTrail = TRAIL_COLORS[selectedTrailId];
-
-                const stepJet = (dir: 1 | -1) => {
-                  setJetSlideDir(dir);
-                  const nextIdx = (currentJetIdx + dir + jetKeys.length) % jetKeys.length;
-                  onSelectJet(jetKeys[nextIdx]);
-                };
-
-                const jumpToJet = (idx: number) => {
-                  if (idx === currentJetIdx) return;
-                  setJetSlideDir(idx > currentJetIdx ? 1 : -1);
-                  onSelectJet(jetKeys[idx]);
-                };
-
-                return (
-                  <div className="space-y-4">
-                    {/* Top Callsign, Pilot Rank & Credits Row */}
-                    {(() => {
-                      const careerRank = getPilotRank(profile);
-                      const curIdx = PILOT_RANK_ORDER.indexOf(careerRank.id);
-                      const nextRank =
-                        curIdx >= 0 && curIdx + 1 < PILOT_RANK_ORDER.length
-                          ? PILOT_RANKS[PILOT_RANK_ORDER[curIdx + 1]]
-                          : null;
-                      return (
-                        <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-[#040a12] border border-slate-700/80 rounded-sm">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <PilotRankBadge rank={careerRank} full />
-                            <span className="text-xs text-slate-400">Callsign</span>
-                            <input
-                              type="text"
-                              maxLength={20}
-                              value={pilotDraft}
-                              onChange={(e) => setPilotDraft(e.target.value)}
-                              className="px-2.5 py-1.5 bg-[#081320] border border-emerald-500/40 text-white text-xs font-bold uppercase tracking-wider focus:outline-none focus:border-emerald-400"
-                            />
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => onUpdatePilotName(pilotDraft)}
-                              className="px-3 py-1.5 bg-emerald-500/20 hover:bg-emerald-500/35 border border-emerald-400/60 text-emerald-200 text-xs font-bold whitespace-nowrap shrink-0"
-                            >
-                              Save
-                            </button>
-                          </div>
-                          <div className="flex items-center gap-3">
-                            {nextRank && (
-                              <span className="hidden md:inline text-[10px] text-slate-400">
-                                Next: <span style={{ color: nextRank.color }}>{nextRank.title}</span> (
-                                {nextRank.minKills}K / Lvl {nextRank.minWave})
-                              </span>
-                            )}
-                            <div className="text-sm font-bold text-amber-300 tabular-nums">
-                              {(profile?.credits ?? 0).toLocaleString()} CR
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })()}
-
-                    {/* Hero 3D Jet Showcase with < > Carousel & In-View Color / Wingtip Thrusters Controls */}
-                    <JetPreviewCanvas
-                      jetId={selectedJetId}
-                      skinId={selectedSkinId}
-                      trailId={selectedTrailId}
-                      slideDirection={jetSlideDir}
-                      className="h-56 sm:h-72 md:h-[340px]"
-                    >
-                      {/* Top Info Overlay (Unboxed, Non-Obstructing) */}
-                      <div className="pointer-events-none absolute top-3 left-3.5 right-3.5 flex items-start justify-between gap-2">
-                        <div>
-                          <div className="flex items-center gap-2 text-[11px] text-slate-300 tabular-nums">
-                            <span>
-                              Jet {currentJetIdx + 1} of {jetKeys.length}
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            <span>{activeJet.role}</span>
-                          </div>
-                          <h3
-                            className="text-lg sm:text-xl font-extrabold tracking-wide leading-tight"
-                            style={{ color: activeJet.primaryColor }}
-                          >
-                            {activeJet.name}
-                          </h3>
-                        </div>
-                        <span className="hidden sm:inline text-[11px] text-slate-400 bg-[#030812]/70 px-2 py-1 rounded-sm">
-                          Drag jet to rotate
-                        </span>
-                      </div>
-
-                      {/* Left (<) Previous Jet Button */}
-                      <button
-                        type="button"
-                        aria-label="Previous Jet"
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onClick={() => stepJet(-1)}
-                        className="absolute left-2.5 top-1/2 -translate-y-1/2 z-10 w-11 h-11 rounded-full bg-[#040b14]/85 hover:bg-emerald-500/25 border border-emerald-400/60 text-white flex items-center justify-center transition-transform hover:scale-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
-                      >
-                        <ChevronLeft className="w-6 h-6" />
-                      </button>
-
-                      {/* Right (>) Next Jet Button */}
-                      <button
-                        type="button"
-                        aria-label="Next Jet"
-                        onPointerDown={(e) => e.stopPropagation()}
-                        onClick={() => stepJet(1)}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 z-10 w-11 h-11 rounded-full bg-[#040b14]/85 hover:bg-emerald-500/25 border border-emerald-400/60 text-white flex items-center justify-center transition-transform hover:scale-105 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
-                      >
-                        <ChevronRight className="w-6 h-6" />
-                      </button>
-
-                      {/* Bottom In-View Drawers + Color & Wingtip Thrusters Triggers */}
-                      <div
-                        onPointerDown={(e) => e.stopPropagation()}
-                        className="absolute bottom-0 inset-x-0 z-10 p-3 bg-gradient-to-t from-[#02060d]/95 via-[#02060d]/70 to-transparent space-y-2"
-                      >
-                        {/* In-View Livery Color Selector (Jet Remains Clearly Visible Above) */}
-                        {inViewDrawer === 'colors' && (
-                          <div className="p-2.5 bg-[#040c17]/92 backdrop-blur-md border border-sky-400/50 rounded-sm space-y-2">
-                            <div className="flex items-center justify-between text-[11px]">
-                              <span className="font-bold text-sky-200">Livery Color</span>
-                              <button
-                                type="button"
-                                aria-label="Close colors"
-                                onClick={() => setInViewDrawer('none')}
-                                className="p-0.5 text-slate-400 hover:text-white"
-                              >
-                                <X className="w-4 h-4" />
-                              </button>
-                            </div>
-                            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 max-h-36 overflow-y-auto pr-0.5">
-                              {(Object.keys(JET_SKINS) as JetSkinId[]).map((skinKey) => {
-                                const skin = JET_SKINS[skinKey];
-                                const unlocked = unlockedSkins.includes(skin.id) || skin.cost === 0;
-                                const equipped = selectedSkinId === skin.id;
-                                const canAfford = (profile?.credits ?? 0) >= skin.cost;
-                                return (
-                                  <button
-                                    key={skin.id}
-                                    type="button"
-                                    disabled={busy || (!unlocked && !canAfford)}
-                                    onClick={() => onSelectCosmetic('skin', skin.id)}
-                                    className={`flex items-center gap-2 px-2 py-1.5 rounded-sm border text-left transition-colors disabled:opacity-45 ${
-                                      equipped
-                                        ? 'bg-sky-500/25 border-sky-300 text-white'
-                                        : 'bg-[#07111f]/90 hover:border-sky-400/70 border-slate-700 text-slate-200'
-                                    }`}
-                                  >
-                                    <span
-                                      className="w-4 h-4 rounded-sm border border-white/40 shrink-0"
-                                      style={{
-                                        backgroundColor: skin.swatchColor,
-                                        boxShadow: skin.aeroKit ? `0 0 8px ${skin.swatchColor}` : undefined,
-                                      }}
-                                    />
-                                    <div className="min-w-0">
-                                      <div className="text-[11px] font-bold truncate">{skin.name}</div>
-                                      <div className="text-[10px] text-slate-400 tabular-nums">
-                                        {equipped ? 'Equipped' : unlocked ? (skin.cost === 0 ? 'Free' : 'Owned') : `${skin.cost} CR`}
-                                      </div>
-                                    </div>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* In-View Wingtip Thrusters Selector (Jet Remains Clearly Visible Above) */}
-                        {inViewDrawer === 'thrusters' && (
-                          <div className="p-2.5 bg-[#040c17]/92 backdrop-blur-md border border-fuchsia-400/50 rounded-sm space-y-2">
-                            <div className="flex items-center justify-between text-[11px]">
-                              <span className="font-bold text-fuchsia-200">Wingtip &amp; Thruster Glow</span>
-                              <button
-                                type="button"
-                                aria-label="Close wingtip thrusters"
-                                onClick={() => setInViewDrawer('none')}
-                                className="p-0.5 text-slate-400 hover:text-white"
-                              >
-                                <X className="w-4 h-4" />
-                              </button>
-                            </div>
-                            <div className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 max-h-36 overflow-y-auto pr-0.5">
-                              {(Object.keys(TRAIL_COLORS) as TrailColorId[]).map((trailKey) => {
-                                const trail = TRAIL_COLORS[trailKey];
-                                const unlocked = unlockedTrails.includes(trail.id) || trail.cost === 0;
-                                const equipped = selectedTrailId === trail.id;
-                                const canAfford = (profile?.credits ?? 0) >= trail.cost;
-                                return (
-                                  <button
-                                    key={trail.id}
-                                    type="button"
-                                    disabled={busy || (!unlocked && !canAfford)}
-                                    onClick={() => onSelectCosmetic('trail', trail.id)}
-                                    className={`flex items-center gap-2 px-2 py-1.5 rounded-sm border text-left transition-colors disabled:opacity-45 ${
-                                      equipped
-                                        ? 'bg-fuchsia-500/25 border-fuchsia-300 text-white'
-                                        : 'bg-[#07111f]/90 hover:border-fuchsia-400/70 border-slate-700 text-slate-200'
-                                    }`}
-                                  >
-                                    <span
-                                      className="w-3.5 h-3.5 rounded-full border border-white/40 shrink-0"
-                                      style={{
-                                        backgroundColor: trail.cssColor,
-                                        boxShadow: `0 0 8px ${trail.cssColor}`,
-                                      }}
-                                    />
-                                    <div className="min-w-0">
-                                      <div className="text-[11px] font-bold truncate">{trail.name}</div>
-                                      <div className="text-[10px] text-slate-400 tabular-nums">
-                                        {equipped ? 'Active' : unlocked ? (trail.cost === 0 ? 'Free' : 'Owned') : `${trail.cost} CR`}
-                                      </div>
-                                    </div>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* In-View Action Buttons & Carousel Dots */}
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setInViewDrawer((prev) => (prev === 'colors' ? 'none' : 'colors'))
-                              }
-                              className={`px-3 py-2 rounded-sm border text-xs font-bold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
-                                inViewDrawer === 'colors'
-                                  ? 'bg-sky-500/30 border-sky-300 text-white'
-                                  : 'bg-[#040c17]/90 hover:border-sky-400 border-slate-600 text-sky-100'
-                              }`}
-                            >
-                              <Palette className="w-3.5 h-3.5 text-sky-300" />
-                              <span>Colors</span>
-                              <span
-                                className="w-3 h-3 rounded-sm border border-white/40"
-                                style={{ backgroundColor: activeSkin.swatchColor }}
-                              />
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setInViewDrawer((prev) => (prev === 'thrusters' ? 'none' : 'thrusters'))
-                              }
-                              className={`px-3 py-2 rounded-sm border text-xs font-bold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 ${
-                                inViewDrawer === 'thrusters'
-                                  ? 'bg-fuchsia-500/30 border-fuchsia-300 text-white'
-                                  : 'bg-[#040c17]/90 hover:border-fuchsia-400 border-slate-600 text-fuchsia-100'
-                              }`}
-                            >
-                              <Sparkles className="w-3.5 h-3.5 text-fuchsia-300" />
-                              <span>Wingtip Thrusters</span>
-                              <span
-                                className="w-2.5 h-2.5 rounded-full border border-white/40"
-                                style={{
-                                  backgroundColor: activeTrail.cssColor,
-                                  boxShadow: `0 0 6px ${activeTrail.cssColor}`,
-                                }}
-                              />
-                            </button>
-                          </div>
-
-                          {/* 8-Jet Selector Dots */}
-                          <div className="flex items-center gap-1.5 px-1" aria-label="Jet lineup">
-                            {jetKeys.map((key, idx) => {
-                              const active = idx === currentJetIdx;
-                              return (
-                                <button
-                                  key={key}
-                                  type="button"
-                                  aria-label={`Select ${JETS[key].name}`}
-                                  onClick={() => jumpToJet(idx)}
-                                  className={`h-2 rounded-full transition-all ${
-                                    active
-                                      ? 'w-5 bg-emerald-400'
-                                      : 'w-2 bg-slate-600 hover:bg-slate-400'
-                                  }`}
-                                />
-                              );
-                            })}
-                          </div>
-                        </div>
-                      </div>
-                    </JetPreviewCanvas>
-
-                    {/* Concise Jet Performance & Special Strip */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
-                      <div className="p-2.5 bg-[#040a12] border border-slate-800 rounded-sm">
-                        <div className="text-[10px] text-slate-400">Speed</div>
-                        <div className="text-sm font-bold text-sky-300 tabular-nums">
-                          {Math.round(activeJet.speedMult * 100)}%
-                        </div>
-                      </div>
-                      <div className="p-2.5 bg-[#040a12] border border-slate-800 rounded-sm">
-                        <div className="text-[10px] text-slate-400">Firepower</div>
-                        <div className="text-sm font-bold text-amber-300 tabular-nums">
-                          {Math.round(activeJet.damageMult * 100)}%
-                        </div>
-                      </div>
-                      <div className="p-2.5 bg-[#040a12] border border-slate-800 rounded-sm">
-                        <div className="text-[10px] text-slate-400">Hull / Shield Bonus</div>
-                        <div className="text-sm font-bold text-emerald-300 tabular-nums">
-                          {activeJet.hullBonus >= 0 ? `+${activeJet.hullBonus}` : activeJet.hullBonus} /{' '}
-                          {activeJet.shieldBonus >= 0 ? `+${activeJet.shieldBonus}` : activeJet.shieldBonus}
-                        </div>
-                      </div>
-                      <div className="p-2.5 bg-[#040a12] border border-slate-800 rounded-sm">
-                        <div className="text-[10px] text-amber-300 font-bold truncate">
-                          Special · {activeJet.specialName}
-                        </div>
-                        <div className="text-[11px] text-slate-300 leading-snug">
-                          {activeJet.specialDesc}
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Clean Toggle for Upgrades vs Cyber-Mods */}
-                    <div className="space-y-3">
-                      <div className="flex items-center gap-1 p-1 bg-[#040a12] border border-slate-800 rounded-sm w-fit">
-                        <button
-                          type="button"
-                          onClick={() => setHangarBottomTab('upgrades')}
-                          className={`px-3 py-1.5 text-xs font-bold rounded-sm transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
-                            hangarBottomTab === 'upgrades'
-                              ? 'bg-emerald-500/20 border border-emerald-400/60 text-emerald-200'
-                              : 'text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          <Wrench className="w-3.5 h-3.5" />
-                          <span>Ship Upgrades</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setHangarBottomTab('mods')}
-                          className={`px-3 py-1.5 text-xs font-bold rounded-sm transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
-                            hangarBottomTab === 'mods'
-                              ? 'bg-cyan-500/20 border border-cyan-400/60 text-cyan-200'
-                              : 'text-slate-400 hover:text-white'
-                          }`}
-                        >
-                          <Cpu className="w-3.5 h-3.5" />
-                          <span>Cyber-Mods ({equippedMods.length}/2)</span>
-                        </button>
-                      </div>
-
-                      {hangarBottomTab === 'upgrades' && profile && (
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                          {[
-                            {
-                              key: 'hull_upgrade' as const,
-                              label: 'Reinforced Hull',
-                              desc: '+25 Max Hull Armor per tier',
-                              level: profile.hull_upgrade,
-                              icon: Heart,
-                            },
-                            {
-                              key: 'shield_upgrade' as const,
-                              label: 'Deflector Matrix',
-                              desc: '+25 Max Shield per tier',
-                              level: profile.shield_upgrade,
-                              icon: Shield,
-                            },
-                            {
-                              key: 'laser_upgrade' as const,
-                              label: 'Laser Overclock',
-                              desc: '+22% Weapon Output per tier',
-                              level: profile.laser_upgrade,
-                              icon: Zap,
-                            },
-                          ].map((item) => {
-                            const Icon = item.icon;
-                            const maxed = item.level >= 5;
-                            const cost = 120 * (item.level + 1);
-                            const canAfford = profile.credits >= cost;
-                            return (
-                              <div
-                                key={item.key}
-                                className="p-3 bg-[#040a12] border border-slate-700/80 rounded-sm flex flex-col justify-between gap-2.5"
-                              >
-                                <div>
-                                  <div className="flex items-center justify-between text-white font-bold text-xs sm:text-sm">
-                                    <span className="flex items-center gap-1.5">
-                                      <Icon className="w-4 h-4 text-emerald-300" />
-                                      {item.label}
-                                    </span>
-                                    <span className="text-xs text-emerald-300 tabular-nums">LVL {item.level}/5</span>
-                                  </div>
-                                  <p className="mt-1 text-[11px] text-slate-400">{item.desc}</p>
-                                </div>
-
-                                <button
-                                  type="button"
-                                  disabled={busy || maxed || !canAfford}
-                                  onClick={() => onPurchaseUpgrade(item.key)}
-                                  className="w-full py-2 text-xs font-bold uppercase tracking-wider border rounded-sm transition-colors disabled:opacity-45 bg-emerald-500/20 hover:bg-emerald-500/35 border-emerald-400/60 text-emerald-200"
-                                >
-                                  {maxed ? 'Maxed Out' : `Upgrade · ${cost} CR`}
-                                </button>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-
-                      {hangarBottomTab === 'mods' && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                          {(Object.keys(CYBER_MODS) as CyberModId[]).map((modKey) => {
-                            const mod = CYBER_MODS[modKey];
-                            const unlocked = unlockedMods.includes(mod.id);
-                            const equipped = equippedMods.includes(mod.id);
-                            const canAfford = (profile?.credits ?? 0) >= mod.cost;
-                            return (
-                              <div
-                                key={mod.id}
-                                className={`p-3 rounded-sm border flex flex-col justify-between gap-2 ${
-                                  equipped
-                                    ? 'bg-cyan-950/40 border-cyan-400 shadow-[0_0_14px_rgba(34,211,238,0.18)]'
-                                    : 'bg-[#040a12] border-slate-700/80'
-                                }`}
-                              >
-                                <div>
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="text-xs font-bold" style={{ color: mod.accentColor }}>
-                                      {mod.name}
-                                    </span>
-                                    <span className="text-[10px] text-slate-400 tabular-nums">
-                                      {equipped ? 'Equipped' : unlocked ? 'Owned' : `${mod.cost} CR`}
-                                    </span>
-                                  </div>
-                                  <p className="mt-1 text-[11px] text-slate-300 leading-snug">{mod.desc}</p>
-                                </div>
-                                <button
-                                  type="button"
-                                  disabled={busy || (!unlocked && !canAfford)}
-                                  onClick={() => onManageMod(mod.id, unlocked ? 'toggle' : 'buy')}
-                                  className={`w-full py-1.5 text-[11px] font-bold uppercase tracking-wider border rounded-sm transition-colors disabled:opacity-45 ${
-                                    equipped
-                                      ? 'bg-cyan-500/30 hover:bg-cyan-500/45 border-cyan-300 text-cyan-100'
-                                      : unlocked
-                                      ? 'bg-emerald-500/20 hover:bg-emerald-500/35 border-emerald-400/60 text-emerald-200'
-                                      : 'bg-amber-500/20 hover:bg-amber-500/35 border-amber-400/70 text-amber-200'
-                                  }`}
-                                >
-                                  {equipped
-                                    ? 'Unequip'
-                                    : unlocked
-                                    ? equippedMods.length >= 2
-                                      ? 'Swap In'
-                                      : 'Equip'
-                                    : `Unlock · ${mod.cost} CR`}
-                                </button>
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })()}
 
             {activeTab === 'leaderboard' && (
               <div className="space-y-3">
