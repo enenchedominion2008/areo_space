@@ -65,6 +65,8 @@ export const JetPreviewCanvas: React.FC<JetPreviewCanvasProps> = ({
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
+    renderer.domElement.style.touchAction = 'none';
+    renderer.domElement.style.userSelect = 'none';
     container.appendChild(renderer.domElement);
 
     const scene = new THREE.Scene();
@@ -135,39 +137,59 @@ export const JetPreviewCanvas: React.FC<JetPreviewCanvasProps> = ({
     padGroup.add(innerRing);
     scene.add(padGroup);
 
-    // Interactive orbit drag state
+    // Interactive orbit drag state (responsive on both touch and mouse)
     let yaw = -0.58;
     let pitch = 0.12;
+    let yawVel = 0;
     let dragging = false;
+    let activePointerId: number | null = null;
     let lastX = 0;
     let lastY = 0;
-    let userInteracting = false;
+    let lastMoveTime = 0;
+    let autoRotateCooldown = 0;
 
     const onPointerDown = (e: PointerEvent) => {
+      if (dragging && activePointerId !== e.pointerId) return;
       dragging = true;
-      userInteracting = true;
+      activePointerId = e.pointerId;
       lastX = e.clientX;
       lastY = e.clientY;
+      lastMoveTime = performance.now();
+      yawVel = 0;
+      autoRotateCooldown = 1.4;
       renderer.domElement.setPointerCapture?.(e.pointerId);
     };
     const onPointerMove = (e: PointerEvent) => {
-      if (!dragging) return;
+      if (!dragging || (activePointerId !== null && e.pointerId !== activePointerId)) return;
+      const now = performance.now();
+      const dtMove = Math.max(0.008, (now - lastMoveTime) / 1000);
+      lastMoveTime = now;
       const dx = e.clientX - lastX;
       const dy = e.clientY - lastY;
       lastX = e.clientX;
       lastY = e.clientY;
-      yaw += dx * 0.012;
-      pitch = THREE.MathUtils.clamp(pitch + dy * 0.008, -0.35, 0.55);
+      const isTouch = e.pointerType === 'touch' || e.pointerType === 'pen';
+      const yawSens = isTouch ? 0.026 : 0.015;
+      const pitchSens = isTouch ? 0.016 : 0.01;
+      const deltaYaw = dx * yawSens;
+      yaw += deltaYaw;
+      pitch = THREE.MathUtils.clamp(pitch + dy * pitchSens, -0.5, 0.72);
+      yawVel = THREE.MathUtils.clamp(deltaYaw / dtMove, -12, 12);
+      autoRotateCooldown = 1.4;
     };
-    const onPointerUp = () => {
+    const onPointerUp = (e: PointerEvent) => {
+      if (activePointerId !== null && e.pointerId !== activePointerId) return;
       dragging = false;
-      userInteracting = false;
+      activePointerId = null;
+      autoRotateCooldown = 1.4;
     };
 
     const canvas = renderer.domElement;
     canvas.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    canvas.addEventListener('lostpointercapture', onPointerUp);
 
     const onContextLost = (e: Event) => {
       e.preventDefault();
@@ -197,8 +219,18 @@ export const JetPreviewCanvas: React.FC<JetPreviewCanvasProps> = ({
       const dt = Math.min(0.05, Math.max(0.001, (now - prev) / 1000));
       prev = now;
 
-      if (!userInteracting) {
-        yaw += dt * 0.58;
+      if (!dragging) {
+        if (Math.abs(yawVel) > 0.01) {
+          yaw += yawVel * dt;
+          yawVel *= Math.exp(-5.0 * dt);
+        } else {
+          yawVel = 0;
+        }
+        if (autoRotateCooldown > 0) {
+          autoRotateCooldown = Math.max(0, autoRotateCooldown - dt);
+        } else {
+          yaw += dt * 0.58;
+        }
       }
 
       const dampFactor = 1 - Math.exp(-10 * dt);
@@ -254,6 +286,8 @@ export const JetPreviewCanvas: React.FC<JetPreviewCanvasProps> = ({
       canvas.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+      canvas.removeEventListener('lostpointercapture', onPointerUp);
       canvas.removeEventListener('webglcontextlost', onContextLost);
       canvas.removeEventListener('webglcontextrestored', onContextRestored);
 
@@ -354,7 +388,7 @@ export const JetPreviewCanvas: React.FC<JetPreviewCanvasProps> = ({
     >
       <div
         ref={mountRef}
-        className="h-full w-full cursor-grab active:cursor-grabbing"
+        className="h-full w-full touch-none select-none cursor-grab active:cursor-grabbing"
         aria-label={`3D Hangar preview of ${jet.name}`}
       />
 
